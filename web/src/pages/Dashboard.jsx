@@ -458,7 +458,8 @@ export default function Dashboard() {
   const up = checked.filter((s) => s.status === 'up').length;
   const down = checked.filter((s) => s.status === 'down');
   const netDevices = data?.network || [];
-  const netDown = netDevices.filter((d) => d.status === 'down');
+  const netOff = netDevices.filter((d) => d.status === 'down' && d.may_be_off).length;
+  const netDown = netDevices.filter((d) => d.status === 'down' && !d.may_be_off);
   const netUp = netDevices.filter((d) => d.status === 'up' || d.status === 'warn').length;
   const fullStorage = (pve?.storage || []).filter((s) => pct(s.disk, s.maxdisk) >= 90);
   const offlineNodes = (pve?.nodes || []).filter((n) => !n.online);
@@ -491,7 +492,7 @@ export default function Dashboard() {
     { label: 'Speicher', to: '/proxmox', value: fullest ? pctText(pct(fullest.disk, fullest.maxdisk)) : '–', bad: fullStorage.length > 0,
       warn: fullest && pct(fullest.disk, fullest.maxdisk) >= 80, sub: fullest ? `voller: ${fullest.storage}` : 'keine Daten' },
     { label: 'Netzwerk', to: '/network', value: netDevices.length ? `${netUp}/${netDevices.length}` : '–', bad: netDown.length > 0,
-      sub: netDevices.length ? (netDown.length ? `${netDown.length} nicht erreichbar` : 'alle erreichbar') : 'nicht überwacht' },
+      sub: netDevices.length ? (netDown.length ? `${netDown.length} nicht erreichbar` : netOff ? `${netOff} ausgeschaltet` : 'alle erreichbar') : 'nicht überwacht' },
     // only a fresh error colours the figure; the list keeps old ones until it is cleared
     { label: 'Meldungen', to: '/settings/alerts', value: data ? String(alertCount) : '–', warn: freshError,
       sub: data?.alerts?.[0] ? `zuletzt ${relative(data.alerts[0].ts)}` : 'alles ruhig' },
@@ -559,13 +560,13 @@ export default function Dashboard() {
           <div className="dash-list">
             {netDevices.slice(0, 6).map((d) => (
               <Link key={d.id} to={`/network/${d.id}`} className="dash-row">
-                <span className={`dot ${d.status === 'warn' ? 'warn' : d.status}`} />
+                <span className={`dot ${d.status === 'down' && d.may_be_off ? '' : d.status}`} />
                 <span className="dash-row-main">
                   <strong>{d.hostname}</strong>
                   <small className="mono">{d.ip || d.kind || ''}</small>
                 </span>
-                <span className={`dash-row-side mono ${d.status === 'down' ? 'err-text' : ''}`}>
-                  {d.status === 'down' ? 'offline' : d.status === 'unknown' ? '…' : `${(d.latency ?? 0).toLocaleString('de-DE', { maximumFractionDigits: 1 })} ms`}
+                <span className={`dash-row-side mono ${d.status === 'down' && !d.may_be_off ? 'err-text' : ''}`}>
+                  {d.status === 'down' ? (d.may_be_off ? 'aus' : 'offline') : d.status === 'unknown' ? '…' : `${(d.latency ?? 0).toLocaleString('de-DE', { maximumFractionDigits: 1 })} ms`}
                   {d.status === 'down' && d.last_change && <small>seit {relative(d.last_change)}</small>}
                 </span>
               </Link>

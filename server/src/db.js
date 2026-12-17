@@ -227,12 +227,14 @@ db.exec(`CREATE TABLE IF NOT EXISTS snmp_profiles (
   priv_key TEXT
 )`);
 addColumn('net_devices', 'snmp_profile', 'INTEGER REFERENCES snmp_profiles(id) ON DELETE SET NULL');
-// own thresholds as JSON { cpu, mem, temp }: missing = global value, 0 = off
+// own thresholds as JSON { cpu, mem, temp, toner }: missing = global value, 0 = off
 addColumn('net_devices', 'limits', 'TEXT');
 // names of the ports that are watched, as a JSON list
 addColumn('net_devices', 'port_watch', 'TEXT');
 // recurring maintenance windows as JSON, see maintenance.js
 addColumn('net_devices', 'maintenance', 'TEXT');
+// printers and the like: being switched off is nothing to report
+addColumn('net_devices', 'may_be_off', 'INTEGER DEFAULT 0');
 // what the alert logic remembers between two checks, see netalerts.js
 addColumn('net_devices', 'alert_state', 'TEXT');
 // the entry an alert is about, e.g. "netdevice:3"
@@ -315,6 +317,9 @@ export const ALERT_DEFAULTS = {
   netMem: 90,
   netTemp: 80,
   deviceEvents: true,
+  // printers: supplies at or below netToner percent (0 = off), paper jam and other faults
+  printerAlerts: true,
+  netToner: 10,
   newDevices: false,
   diskThreshold: 90,
   warrantyDays: 30,

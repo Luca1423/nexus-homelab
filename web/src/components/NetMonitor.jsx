@@ -73,6 +73,7 @@ export function NetworkScan({ subnets, onImported }) {
             hostname: r.snmp?.name || r.dns?.split('.')[0] || r.ip,
             ip: r.ip,
             kind: r.kind || '',
+            may_be_off: r.kind === 'Drucker',
             location: r.snmp?.location || '',
             notes: r.snmp?.descr || '',
             ...mon,

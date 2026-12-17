@@ -4,6 +4,7 @@ import { AlertTriangle, ArrowLeft, Bell, BellOff, CheckCircle2, CircleHelp, Penc
 import { api } from '../api.js';
 import { toast, usePoll } from '../components/ui.jsx';
 import MetricChart, { SERIES_COLORS as C } from '../components/MetricChart.jsx';
+import PrinterPanel from '../components/PrinterPanel.jsx';
 import Related from '../components/Related.jsx';
 import NetDeviceEditor, { useSwitches } from '../components/NetDeviceEditor.jsx';
 import { KIND_ICONS, availability, dotOf, monitored, ms, percent, stateOf, statusText } from '../components/NetDevices.jsx';
@@ -136,7 +137,8 @@ export default function NetworkDevice() {
   const has = (k) => series.some((x) => x[k] !== null);
   const tone = (v, k) => (limits[k] && v !== null && v >= limits[k] ? 'warn-text' : '');
   const uptime = stats?.uptime;
-  const limitText = [['cpu', 'CPU', '%'], ['mem', 'RAM', '%'], ['temp', 'Temperatur', '°C']].filter(([k]) => limits[k]).map(([k, l, u]) => `${l} ab ${limits[k]} ${u}`).join(', ');
+  const limitText = [['cpu', 'CPU', '%', 'ab'], ['mem', 'RAM', '%', 'ab'], ['temp', 'Temperatur', '°C', 'ab'], ['toner', 'Toner und Tinte', '%', 'unter']]
+    .filter(([k]) => limits[k] && (k === 'toner' ? d.printer : !d.printer || live?.[k] != null)).map(([k, l, u, w]) => `${l} ${w} ${limits[k]} ${u}`).join(', ');
 
   const check = async () => {
     setBusy(true);
@@ -158,8 +160,9 @@ export default function NetworkDevice() {
     ['Angeschlossen an', switches.label(d)],
     ['Dienste', d.ports && <span className="mono">{d.ports}</span>],
     ['Überwachung', !on ? 'keine' : snmp ? `Ping und ${versionText(d.access.version)}${d.access.name ? ` (${d.access.name})` : ''}` : 'Ping'],
-    ['Meldungen', on && (d.notify === 0 ? 'aus' : snmp && limitText ? `bei Ausfall; ${limitText}` : 'bei Ausfall')],
+    ['Meldungen', on && (d.notify === 0 ? 'aus' : snmp && limitText ? `${d.may_be_off ? '' : 'bei Ausfall; '}${limitText}` : d.may_be_off ? 'nicht bei Ausfall' : 'bei Ausfall')],
     ['Wartungsfenster', on && d.maintenance.length > 0 && <div className="maint-list">{d.maintenance.map((w, i) => <span key={i}>{windowText(w)}</span>)}</div>],
+    ['Seriennummer', d.printer?.serial && <span className="mono">{d.printer.serial}</span>],
     ['SNMP-Name', info?.name !== d.hostname && info?.name],
     ['System', info?.descr],
     ['Kontakt', info?.contact],
@@ -200,13 +203,15 @@ export default function NetworkDevice() {
         <div className="stack" style={{ gap: 16, marginBottom: 16 }}>
           <div className="card nd-figs">
             <Figure label="Antwortzeit" value={state === 'up' ? ms(d.latency) : '–'} sub={d.last_check ? `geprüft ${relative(d.last_check)}` : 'noch nicht geprüft'} />
-            <Figure label="Verfügbarkeit, 24 Stunden" value={availability(uptime?.d1)} tone={uptime?.d1 < 99 ? (uptime.d1 < 90 ? 'err-text' : 'warn-text') : ''}
+            <Figure label="Verfügbarkeit, 24 Stunden" value={availability(uptime?.d1)} tone={!d.may_be_off && uptime?.d1 < 99 ? (uptime.d1 < 90 ? 'err-text' : 'warn-text') : ''}
               sub={uptime ? `30 Tage ${availability(uptime.d30)}` : ''} />
-            {snmp && <Figure label="CPU" value={percent(live?.cpu)} tone={tone(live?.cpu ?? null, 'cpu')} />}
-            {snmp && <Figure label="RAM" value={percent(live?.mem)} tone={tone(live?.mem ?? null, 'mem')} sub={live && info?.memTotal ? `${bytes(info.memUsed)} von ${bytes(info.memTotal)}` : ''} />}
+            {snmp && (!d.printer || live?.cpu != null) && <Figure label="CPU" value={percent(live?.cpu)} tone={tone(live?.cpu ?? null, 'cpu')} />}
+            {snmp && (!d.printer || live?.mem != null) && <Figure label="RAM" value={percent(live?.mem)} tone={tone(live?.mem ?? null, 'mem')} sub={live && info?.memTotal ? `${bytes(info.memUsed)} von ${bytes(info.memTotal)}` : ''} />}
             {snmp && live?.temp != null && <Figure label="Temperatur" value={degrees(live.temp)} tone={tone(live.temp, 'temp')} sub={info.fans?.length ? `Lüfter ${info.fans[0].value.toLocaleString('de-DE')} U/min` : 'wärmster Sensor'} />}
             {snmp && live?.uptime != null && <Figure label="Läuft seit" value={duration(live.uptime / 100)} />}
           </div>
+
+          {d.printer && <PrinterPanel printer={d.printer} limit={limits.toner} live={!!live} />}
 
           <div className="row wrap" style={{ justifyContent: 'flex-end' }}>
             <div className="seg" role="group" aria-label="Zeitraum">

@@ -5354,3 +5354,32 @@ a.kpi:hover { background: var(--surface-2); }
   /* the bar above the table does the same for selected rows */
   .net-new :is(th, td):nth-child(n + 4) { display: none; }
 }
+
+/* printers: level bars in the device list and the panel on the device page */
+.uptime-strip.calm span.bad, .uptime-strip.calm span.mixed { background: var(--surface-3); }
+.nl-ink { grid-column: span 3; min-width: 0; display: flex; justify-content: flex-end; }
+.ink-mini { display: flex; align-items: center; gap: 4px; font-size: calc(13px * var(--fs, 1)); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ink-mini > i { display: flex; align-items: flex-end; width: 7px; height: 18px; background: var(--surface-3); border: 1px solid var(--border); }
+.ink-mini > i b { width: 100%; background: var(--ink); }
+.ink-mini > span { margin-left: 6px; }
+.ink-black { --ink: var(--text); }
+.ink-cyan { --ink: #0093c9; }
+.ink-magenta { --ink: #cf2a83; }
+.ink-yellow { --ink: #e3b505; }
+.ink-other { --ink: var(--text-2); }
+.prn-head { flex-wrap: wrap; }
+.prn-faults { display: flex; align-items: center; gap: 9px; padding: 10px 18px; background: var(--warn-soft); color: var(--warn); font-weight: 500; border-bottom: 1px solid var(--border); }
+.prn-faults svg { flex: none; }
+.prn-body { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); gap: 20px 40px; padding: 16px 18px 18px; }
+.prn-supplies { display: flex; flex-direction: column; gap: 12px; }
+.prn-supply { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 5px 12px; font-size: calc(13.5px * var(--fs, 1)); }
+.prn-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.prn-val { font-variant-numeric: tabular-nums; }
+.prn-bar { grid-column: 1 / -1; height: 8px; background: var(--surface-3); border: 1px solid var(--border); overflow: hidden; }
+.prn-bar b { display: block; height: 100%; background: var(--ink); }
+.prn-bar.unknown { border-style: dashed; background: none; }
+.prn-trays { display: flex; flex-direction: column; gap: 0; }
+.prn-trays > div { display: flex; justify-content: space-between; gap: 14px; padding: 7px 0; border-bottom: 1px solid var(--border); }
+.prn-trays dd { text-align: right; white-space: nowrap; }
+@container nl (max-width: 680px) { .nl-ink { order: 4; justify-content: flex-start; } }
+@media (max-width: 560px) { .nd-figs > :last-child:nth-child(odd) { grid-column: 1 / -1; } }

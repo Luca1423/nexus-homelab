@@ -1,5 +1,6 @@
 import snmp from 'net-snmp';
 import { db } from './db.js';
+import { PRT, printerInfo } from './printer.js';
 
 // Everything that speaks SNMP: sessions for v1, v2c and v3, and reading system data, ports, CPU, memory,
 // sensors and the neighbour table (ARP) of a device.
@@ -131,20 +132,47 @@ async function getSome(s, names) {
   return Object.fromEntries(Object.entries(names).map(([k, o]) => [k, num(r[o])]));
 }
 
-function table(s, oid) {
+// true when oid a comes after oid b
+function after(a, b) {
+  const x = a.split('.');
+  const y = b.split('.');
+  for (let i = 0; i < Math.min(x.length, y.length); i++) if (x[i] !== y[i]) return Number(x[i]) > Number(y[i]);
+  return x.length > y.length;
+}
+
+// Reads everything below an oid. Some devices answer "what comes next" with the same or an earlier entry, which
+// the library would follow for ever, so the walk ends as soon as it makes no progress.
+const MAX_VALUES = 20000;
+function walk(s, oid, onValue) {
   return new Promise((resolve) => {
-    s.table(oid, 20, (err, rows) => resolve(err ? {} : rows));
+    let last = oid;
+    let n = 0;
+    s.subtree(oid, 20, (vbs) => {
+      for (const vb of vbs) {
+        if (!after(vb.oid, last) || ++n > MAX_VALUES) return true;
+        last = vb.oid;
+        if (!snmp.isVarbindError(vb)) onValue(vb.oid.slice(oid.length + 1), vb.value);
+      }
+      return false;
+    }, resolve);
   });
 }
 
-// one column as Map of index -> value
-function column(s, oid) {
-  return new Promise((resolve) => {
-    const out = new Map();
-    s.subtree(oid, 20, (vbs) => {
-      for (const vb of vbs) if (!snmp.isVarbindError(vb)) out.set(vb.oid.slice(oid.length + 1), vb.value);
-    }, () => resolve(out));
+// rows as { index: { column: value } }; empty when the device stopped answering halfway
+async function table(s, oid) {
+  const rows = {};
+  const err = await walk(s, `${oid}.1`, (rest, value) => {
+    const dot = rest.indexOf('.');
+    if (dot > 0) (rows[rest.slice(dot + 1)] ||= {})[rest.slice(0, dot)] = value;
   });
+  return err ? {} : rows;
+}
+
+// one column as Map of index -> value
+async function column(s, oid) {
+  const out = new Map();
+  await walk(s, oid, (index, value) => out.set(index, value));
+  return out;
 }
 
 export async function systemInfo(s) {
@@ -265,6 +293,16 @@ async function sensors(s) {
   };
 }
 
+// supplies, paper, page counter and faults; one cheap question tells whether the device is a printer at all
+async function readPrinter(s) {
+  const [pages, supplies] = await Promise.all([column(s, PRT.pages), table(s, PRT.supplies)]);
+  if (!pages.size && !Object.keys(supplies).length) return null;
+  const [colorant, input, serial, status, errors] = await Promise.all([
+    column(s, PRT.colorant), table(s, PRT.input), column(s, PRT.serial), column(s, PRT.status), column(s, PRT.errors),
+  ]);
+  return printerInfo({ supplies, colorant, input, pages, serial, status, errors });
+}
+
 // `previous` is { info, ports } of the last poll, for rates and to notice a restart
 export async function pollSnmp(host, access, previous = {}) {
   const s = openSession(host, access);
@@ -273,15 +311,18 @@ export async function pollSnmp(host, access, previous = {}) {
     const system = await systemInfo(s);
     const latency = Date.now() - t0;
     const now = Date.now();
-    const [ports, res, sens, hr] = await Promise.all([
+    const [ports, res, sens, hr, printer] = await Promise.all([
       interfaces(s, previous.ports, now),
       resources(s, previous.info),
       sensors(s),
       getSome(s, { uptime: HR_UPTIME }),
+      readPrinter(s).catch(() => null),
     ]);
     const { ticksRestarted: byTicks, ...values } = res;
     const info = { ...system, ...values, ...sens, sysUptime: system.uptime, hrUptime: hr.uptime };
     if (hr.uptime !== null) info.uptime = hr.uptime;
+    // a printer that skipped an answer keeps its last values
+    info.printer = printer || previous.info?.printer || undefined;
     // Prefer proof of a real boot: the SNMP service alone restarts often, e.g. when UniFi applies settings.
     // Uptimes run over after 497 days, so a drop from near the top is none.
     const dropped = (cur, old) => cur !== null && old !== null && old !== undefined && cur < old && old < 4.2e9;
@@ -289,7 +330,7 @@ export async function pollSnmp(host, access, previous = {}) {
     const rebooted = hr.uptime !== null && old.hrUptime != null ? dropped(hr.uptime, old.hrUptime)
       : byTicks !== null ? byTicks
         : dropped(system.uptime, old.sysUptime ?? old.uptime);
-    return { latency, system: info, ports: { ts: now, ports }, rebooted };
+    return { latency, system: info, ports: { ts: now, ports }, rebooted, printer };
   } finally {
     s.close();
   }
@@ -299,7 +340,8 @@ export async function pollSnmp(host, access, previous = {}) {
 export async function probeSnmp(ip, access) {
   const s = openSession(ip, access, { timeout: 1200, retries: 0 });
   try {
-    return await systemInfo(s);
+    const info = await systemInfo(s);
+    return { ...info, printer: (await column(s, PRT.pages)).size > 0 };
   } catch {
     return null;
   } finally {

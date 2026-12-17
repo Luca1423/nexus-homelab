@@ -16,10 +16,10 @@ export const networkRouter = express.Router();
 
 const FIELDS = [
   'hostname', 'ip', 'mac', 'vlan', 'kind', 'ports', 'location', 'notes', 'inventory_id', 'switch_device', 'switch_port',
-  'monitor', 'snmp_profile', 'snmp_community', 'snmp_version', 'notify', 'limits', 'maintenance',
+  'monitor', 'snmp_profile', 'snmp_community', 'snmp_version', 'notify', 'may_be_off', 'limits', 'maintenance',
 ];
 const MONITORS = ['none', 'ping', 'snmp'];
-const LIMITS = { cpu: 100, mem: 100, temp: 120 };
+const LIMITS = { cpu: 100, mem: 100, temp: 120, toner: 100 };
 // what a check has found out; gone when the device is monitored differently from now on
 const FRESH = { status: 'unknown', latency: null, last_error: null, last_change: null, alert_state: null };
 const PHYSICAL = new Set([6, 62, 117, 71]);
@@ -66,6 +66,8 @@ function summary(d) {
     limits: parseJson(d.limits, {}),
     port_watch: parseJson(d.port_watch, []),
     has_community: !!community,
+    // ink and paper change slowly, so the last values are worth showing while the printer is off
+    printer: d.monitor === 'snmp' && info?.printer ? { ...info.printer, ts: parseJson(portsJson, {}).ts ?? null } : null,
     // values of a device that stopped answering SNMP would be out of date
     live: info && d.monitor === 'snmp' && d.status === 'up' ? {
       cpu: info.cpu ?? null,
@@ -88,7 +90,7 @@ function detail(id) {
   const d = db.prepare('SELECT * FROM net_devices WHERE id = ?').get(Number(id));
   if (!d) throw new HttpError(404, 'Gerät nicht gefunden');
   const info = parseJson(d.snmp_info, null);
-  if (info) { delete info.ticks; delete info.sysUptime; delete info.hrUptime; }
+  if (info) { delete info.ticks; delete info.sysUptime; delete info.hrUptime; delete info.printer; }
   const profile = d.snmp_profile ? db.prepare('SELECT name, version FROM snmp_profiles WHERE id = ?').get(d.snmp_profile) : null;
   const own = `"${d.hostname}"`;
   return {
@@ -176,6 +178,7 @@ networkRouter.post('/snmp-test', ah(async (req, res) => {
       values: [
         (r.system.cpu !== null || r.system.ticks) && 'CPU', r.system.memTotal && 'RAM',
         r.system.temps.length && 'Temperatur', r.system.fans.length && 'Lüfter',
+        r.printer?.supplies.length && 'Toner oder Tinte', r.printer?.trays.length && 'Papierfächer', r.printer?.pages != null && 'Seitenzähler',
       ].filter(Boolean),
     });
   } catch (e) {

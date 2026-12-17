@@ -484,6 +484,8 @@ systemRouter.put('/settings/alerts', (req, res) => {
     netTemp: limit(b.netTemp, 80, 120),
     deviceEvents: Boolean(b.deviceEvents ?? true),
     newDevices: Boolean(b.newDevices),
+    printerAlerts: Boolean(b.printerAlerts ?? true),
+    netToner: limit(b.netToner, 10, 100),
     diskThreshold: Math.min(Math.max(Number(b.diskThreshold) || 90, 50), 99),
     warrantyDays: Math.min(Math.max(Number(b.warrantyDays) || 30, 1), 365),
     certDays: Math.min(Math.max(Number(b.certDays ?? 14) || 0, 0), 90),

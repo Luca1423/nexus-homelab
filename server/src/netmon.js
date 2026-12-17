@@ -86,7 +86,7 @@ async function check(id) {
   }
   // `current` carries edits to notifications, thresholds and watched ports made during the check
   patch.alert_state = JSON.stringify(evaluate(current, {
-    status, sample, ports: snmpOk ? poll.ports.ports : null, rebooted: snmpOk && poll.rebooted,
+    status, sample, ports: snmpOk ? poll.ports.ports : null, rebooted: snmpOk && poll.rebooted, printer: snmpOk ? poll.printer : null,
     uptime: sys.uptime, snmpFailed: isSnmp && !snmpOk ? poll.error : null,
   }, now));
   db.prepare(`UPDATE net_devices SET ${Object.keys(patch).map((k) => `${k} = @${k}`).join(', ')} WHERE id = @id`).run({ ...patch, id });
@@ -150,6 +150,7 @@ export function hostsOf(cidr) {
 
 // rough device type from what SNMP tells us
 function guessKind(sys) {
+  if (sys?.printer) return 'Drucker';
   const t = `${sys?.descr || ''} ${sys?.name || ''}`;
   if (/pfsense|opnsense|fortigate|sophos|firewall/i.test(t)) return 'Firewall';
   if (/\bUSW|switch|catalyst|procurve|aruba.*(?:switch|cx)|\bGS\d{3}|TL-SG|CRS\d|\bSG\d{3}/i.test(t)) return 'Switch';

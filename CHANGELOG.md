@@ -2,6 +2,13 @@
 
 Nexus liest diese Datei für den Hinweis „Update verfügbar“. Neue Versionen kommen nach oben, jede Änderung ist ein Punkt.
 
+## 1.4.0 – 17.12.2026
+
+- Drucker mit SNMP zeigen Toner oder Tinte, Papierfächer, gedruckte Seiten und Störungen. Das geht über den Standard für Netzwerkdrucker und ist nicht an einen Hersteller gebunden.
+- Neue Meldungen für Drucker: Toner oder Tinte fast leer, Papierstau, kein Papier, offene Klappe und andere Störungen. Die Grenze für den Füllstand ist allgemein und pro Gerät einstellbar.
+- Geräte dürfen als „darf ausgeschaltet sein“ markiert werden. Dann gibt es keinen Alarm, wenn sie nicht antworten. Bei neuen Druckern ist das vorausgewählt.
+- Geräte mit fehlerhaften SNMP-Antworten können die Abfrage nicht mehr endlos laufen lassen.
+
 ## 1.3.0 – 17.12.2026
 
 - Netzwerkgeräte lassen sich mit SNMPv3 überwachen. Zugangsdaten legst du einmal als SNMP-Zugang an und wählst sie bei den Geräten und im Scan aus. Ein Knopf testet die Verbindung.

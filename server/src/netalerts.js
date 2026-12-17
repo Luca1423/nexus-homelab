@@ -1,5 +1,6 @@
 import { alert, alertSettings } from './monitor.js';
 import { inMaintenance } from './maintenance.js';
+import { FAULTS } from './printer.js';
 
 // Decides what is reported about a network device after a check: thresholds, watched ports, restarts and SNMP
 // that stopped answering. What has to be remembered until the next check is kept in net_devices.alert_state, so
@@ -16,6 +17,8 @@ const METRICS = {
   temp: { label: 'Temperatur', unit: ' °C', setting: 'netTemp', back: 3 },
 };
 
+const SETTING = { ...Object.fromEntries(Object.entries(METRICS).map(([k, m]) => [k, m.setting])), toner: 'netToner' };
+
 export function parseJson(json, fallback) {
   try { return (json && JSON.parse(json)) || fallback; } catch { return fallback; }
 }
@@ -23,7 +26,7 @@ export function parseJson(json, fallback) {
 // threshold of a device: its own value, otherwise the global one; 0 = off
 export function limitOf(d, key, settings = alertSettings()) {
   const own = parseJson(d.limits, {})[key];
-  return Number(own ?? settings[METRICS[key].setting]) || 0;
+  return Number(own ?? settings[SETTING[key]]) || 0;
 }
 
 const text = (v) => v.toLocaleString('de-DE', { maximumFractionDigits: 1 });
@@ -102,7 +105,46 @@ function checkPorts(d, state, ports, now, send) {
   }
 }
 
-// `r`: { status, sample, ports, rebooted, uptime, snmpFailed }; returns the new state for the database
+// low ink or toner once per cartridge, faults when they last (nobody needs a message while refilling paper)
+function checkPrinter(d, state, p, now, send, settings) {
+  if (!p) return;
+  const limit = settings.printerAlerts === false ? 0 : limitOf(d, 'toner', settings);
+  const low = state.low || {};
+  state.low = {};
+  for (const s of p.supplies) {
+    if (!limit) break;
+    const was = low[s.id];
+    if (s.percent === null) {
+      if (was) state.low[s.id] = was;
+    } else if (s.percent <= limit) {
+      const message = s.waste ? `${s.name} fast voll, noch ${s.percent} % frei` : s.percent === 0 ? `${s.name} leer` : `${s.name} fast leer, noch ${s.percent} %`;
+      if (was || send('warning', message)) state.low[s.id] = 1;
+    } else if (was && s.percent <= limit + 5) {
+      state.low[s.id] = was;
+    } else if (was) {
+      send('ok', `${s.name} wieder bei ${s.percent} %${s.waste ? ' freiem Platz' : ''}`);
+    }
+  }
+
+  const before = !d.last_check || now - d.last_check > GAP ? {} : state.fault || {};
+  const told = state.told || {};
+  state.fault = {};
+  state.told = {};
+  if (settings.printerAlerts === false) return;
+  // without percentages the printer's own warning is all there is
+  const blind = !p.supplies.some((s) => s.ink && s.percent !== null);
+  for (const [key, label, worth] of FAULTS) {
+    if (!worth && !(key === 'lowToner' && blind)) continue;
+    if (p.faults.includes(key)) {
+      state.fault[key] = before[key] || now;
+      if (told[key] || (now - state.fault[key] >= HOLD && send('warning', label))) state.told[key] = 1;
+    } else if (told[key]) {
+      send('ok', `${label} (behoben)`);
+    }
+  }
+}
+
+// `r`: { status, sample, ports, printer, rebooted, uptime, snmpFailed }; returns the new state for the database
 export function evaluate(d, r, now = Date.now()) {
   const state = parseJson(d.alert_state, {});
   if (inMaintenance(d, now)) return state;
@@ -119,12 +161,14 @@ export function evaluate(d, r, now = Date.now()) {
   const bootedAt = r.uptime != null ? now - r.uptime * 10 : now;
   const rebooted = r.rebooted && !inMaintenance(d, bootedAt);
 
+  // a device that may be switched off comes and goes without a word
+  const calm = !!d.may_be_off;
   const known = d.status && d.status !== 'unknown';
-  const down = on && settings.deviceDown !== false && known && r.status !== d.status;
+  const down = on && !calm && settings.deviceDown !== false && known && r.status !== d.status;
   if (down && r.status === 'down') push('error', ' ist nicht erreichbar');
   const back = down && d.status === 'down';
   if (back) push('ok', ` ist wieder erreichbar${rebooted ? ' (wurde neu gestartet)' : ''}`);
-  if (rebooted && !back && on && settings.deviceEvents !== false) push('warning', ' wurde neu gestartet');
+  if (rebooted && !back && on && !calm && settings.deviceEvents !== false) push('warning', ' wurde neu gestartet');
 
   if (r.status === 'down') delete state.snmpSince;
   if (d.monitor !== 'snmp' || r.status === 'down') return state;
@@ -132,12 +176,13 @@ export function evaluate(d, r, now = Date.now()) {
   if (r.snmpFailed) {
     state.snmpSince ||= now;
     // only worth a message when it has worked before
-    if (d.snmp_info && !state.snmpLost && now - state.snmpSince >= HOLD && sendEvent('warning', `SNMP antwortet nicht mehr. ${r.snmpFailed}`)) state.snmpLost = 1;
+    if (d.snmp_info && !calm && !state.snmpLost && now - state.snmpSince >= HOLD && sendEvent('warning', `SNMP antwortet nicht mehr. ${r.snmpFailed}`)) state.snmpLost = 1;
     return state;
   }
   delete state.snmpSince;
   if (state.snmpLost) { delete state.snmpLost; sendEvent('ok', 'SNMP antwortet wieder'); }
   checkLimits(d, state, r.sample, now, sendLimit, settings);
   checkPorts(d, state, r.ports, now, sendEvent);
+  checkPrinter(d, state, r.printer, now, sendLimit, settings);
   return state;
 }

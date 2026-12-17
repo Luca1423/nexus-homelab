@@ -7,6 +7,7 @@ import {
 import { api } from '../api.js';
 import { ipInCidr, ipToNumber, relative } from '../format.js';
 import { toast } from './ui.jsx';
+import { InkBars } from './PrinterPanel.jsx';
 
 export const KIND_ICONS = {
   Server, VM: Box, LXC: Container, Router, Switch: NetworkIcon, 'Access Point': Wifi, Firewall: ShieldCheck,
@@ -14,8 +15,8 @@ export const KIND_ICONS = {
 };
 
 export const monitored = (d) => d.monitor === 'ping' || d.monitor === 'snmp';
-// online, offline, checking or not monitored – what the list and filters group by
-export const stateOf = (d) => (!monitored(d) ? 'none' : d.status === 'up' || d.status === 'warn' ? 'up' : d.status === 'down' ? 'down' : 'unknown');
+// online, offline, switched off (allowed for this device), checking or not monitored – what the list and filters group by
+export const stateOf = (d) => (!monitored(d) ? 'none' : d.status === 'up' || d.status === 'warn' ? 'up' : d.status === 'down' ? (d.may_be_off ? 'off' : 'down') : 'unknown');
 export const ms = (v) => (v === null || v === undefined ? '–' : `${v < 10 ? v.toLocaleString('de-DE', { maximumFractionDigits: 1 }) : Math.round(v)} ms`);
 
 // ---------- Ping tool ----------
@@ -126,9 +127,9 @@ export function PingTool({ devices, onAdd, compact }) {
 export const percent = (v) => (v === null || v === undefined ? '–' : `${Math.round(v)} %`);
 export const availability = (v) => (v === null || v === undefined ? '–' : `${v.toLocaleString('de-DE', { maximumFractionDigits: v === 100 ? 0 : v > 99 ? 2 : 1 })} %`);
 
-export function UptimeBars({ buckets }) {
+export function UptimeBars({ buckets, calm }) {
   return (
-    <span className="uptime-strip" aria-hidden="true">
+    <span className={`uptime-strip ${calm ? 'calm' : ''}`} aria-hidden="true">
       {(buckets || Array.from({ length: 24 }, () => ({ n: 0, ok: 0 }))).map((b, i) => (
         <span key={i} className={!b.n ? '' : b.ok === b.n ? 'ok' : b.ok === 0 ? 'bad' : 'mixed'}
           title={`vor ${23 - i} Std: ${b.n ? `${b.ok} von ${b.n} Prüfungen erreichbar` : 'keine Daten'}`} />
@@ -142,6 +143,7 @@ export function statusText(d) {
   if (state === 'none') return 'nicht überwacht';
   if (d.in_maintenance) return 'Wartung';
   if (state === 'down') return 'offline';
+  if (state === 'off') return 'ausgeschaltet';
   if (state === 'unknown') return 'wird geprüft';
   return d.status === 'warn' ? 'SNMP gestört' : 'online';
 }
@@ -166,15 +168,17 @@ function DeviceRow({ d, switchLabel, limits, onEdit }) {
       <span className="nl-ip mono">{d.ip || 'DHCP'}</span>
       <span className="nl-status" title={d.last_error || undefined}>
         {d.in_maintenance ? <Wrench size={13} /> : <span className={`dot ${dotOf(d)}`} />}
-        <span className={`nl-state ${state === 'down' ? 'err-text' : state === 'none' ? 'faint' : ''}`}>
+        <span className={`nl-state ${state === 'down' ? 'err-text' : state === 'none' || state === 'off' ? 'faint' : ''}`}>
           {statusText(d)}{state === 'down' && d.last_change ? ` ${relative(d.last_change).replace('vor', 'seit')}` : ''}
         </span>
         {state === 'up' && <span className="faint nl-ms">{ms(d.latency)}</span>}
       </span>
-      <span className="nl-up">{monitored(d) && <><UptimeBars buckets={d.buckets} /><span className="nl-num">{availability(d.uptime)}</span></>}</span>
+      <span className="nl-up">{monitored(d) && <><UptimeBars buckets={d.buckets} calm={!!d.may_be_off} /><span className="nl-num">{availability(d.uptime)}</span></>}</span>
+      {d.printer ? <span className="nl-ink"><InkBars printer={d.printer} limit={limit('toner', 'netToner')} /></span> : <>
       <span className={`nl-num nl-v ${over(live?.cpu, limit('cpu', 'netCpu'))}`} data-l="CPU">{live ? percent(live.cpu) : ''}</span>
       <span className={`nl-num nl-v ${over(live?.mem, limit('mem', 'netMem'))}`} data-l="RAM">{live ? percent(live.mem) : ''}</span>
       <span className={`nl-num nl-v ${over(live?.temp, limit('temp', 'netTemp'))}`} data-l="Temp.">{live ? (live.temp === null ? '–' : `${Math.round(live.temp)} °C`) : ''}</span>
+      </>}
       <button className="btn sm icon ghost nl-edit" onClick={onEdit} title="Bearbeiten" aria-label={`${d.hostname} bearbeiten`}><Pencil size={14} /></button>
     </div>
   );
@@ -191,7 +195,7 @@ export default function NetDevices({ devices, subnets, switchLabel, limits, onEd
 
   const subnetOf = (ip) => subnets.find((s) => ipInCidr(ip, s.cidr));
   const counts = useMemo(() => {
-    const c = { all: devices.length, up: 0, down: 0, none: 0 };
+    const c = { all: devices.length, up: 0, down: 0, off: 0, none: 0 };
     for (const d of devices) { const s = stateOf(d); if (s in c) c[s] += 1; }
     return c;
   }, [devices]);
@@ -200,10 +204,10 @@ export default function NetDevices({ devices, subnets, switchLabel, limits, onEd
   // filtered devices, grouped by subnet in subnet order; everything else lands in "Sonstige"
   const groups = useMemo(() => {
     const q = query.trim().toLowerCase();
-    const list = devices.filter((d) => (filter === 'all' || stateOf(d) === filter)
+    const list = devices.filter((d) => (filter === 'all' || stateOf(d) === filter || (filter === 'down' && stateOf(d) === 'off'))
       && (!kind || d.kind === kind)
       && (!q || [d.hostname, d.ip, d.mac, d.kind, d.location, d.ports, d.notes].some((v) => v && String(v).toLowerCase().includes(q))));
-    const rank = { down: 0, unknown: 1, up: 2, none: 3 };
+    const rank = { down: 0, unknown: 1, up: 2, off: 3, none: 4 };
     const cmp = {
       ip: (a, b) => (ipToNumber(a.ip) ?? Infinity) - (ipToNumber(b.ip) ?? Infinity) || a.hostname.localeCompare(b.hostname, 'de'),
       name: (a, b) => a.hostname.localeCompare(b.hostname, 'de', { numeric: true }),
@@ -235,7 +239,7 @@ export default function NetDevices({ devices, subnets, switchLabel, limits, onEd
         <div className="seg" role="group" aria-label="Status">
           {FILTERS.map(([key, label]) => (
             <button key={key} className={filter === key ? 'on' : ''} onClick={() => setFilter(key)}>
-              {label} <span className={`seg-count ${key === 'down' && counts.down ? 'err-text' : ''}`}>{counts[key]}</span>
+              {label} <span className={`seg-count ${key === 'down' && counts.down ? 'err-text' : ''}`}>{key === 'down' ? counts.down + counts.off : counts[key]}</span>
             </button>
           ))}
         </div>

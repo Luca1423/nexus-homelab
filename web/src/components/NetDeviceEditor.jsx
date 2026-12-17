@@ -9,6 +9,7 @@ import { ProfileEditor, TestResult, loadProfiles, versionText } from './SnmpProf
 const KINDS = ['Server', 'VM', 'LXC', 'Router', 'Switch', 'Access Point', 'Firewall', 'NAS', 'Drucker', 'IoT', 'Client', 'Sonstiges'];
 const KEYS = ['hostname', 'ip', 'mac', 'vlan', 'kind', 'location', 'switch_device', 'switch_port', 'ports', 'inventory_id', 'notes', 'monitor', 'snmp_profile', 'snmp_version'];
 const LIMITS = [['cpu', 'CPU', '%', 'netCpu'], ['mem', 'RAM', '%', 'netMem'], ['temp', 'Temperatur', '°C', 'netTemp']];
+const TONER = ['toner', 'Toner und Tinte', '%', 'netToner'];
 
 // rack devices with ports, e.g. switches, that a network device can be plugged into
 export function useSwitches() {
@@ -47,6 +48,7 @@ export default function NetDeviceEditor({ device, onClose, onSaved, onDeleted })
     snmp_version: device?.snmp_version || '2c',
     snmp_community: '',
     notify: device?.notify === undefined || device?.notify === null ? true : !!device.notify,
+    may_be_off: !!device?.may_be_off,
     limits: { ...device?.limits },
     maintenance: device?.maintenance || [],
   }));
@@ -65,12 +67,15 @@ export default function NetDeviceEditor({ device, onClose, onSaved, onDeleted })
     loadProfiles().then((list) => {
       setProfiles(list);
       // with a single access there is nothing to choose for a new device
+      if (!device?.id && device?.kind === 'Drucker') setV((s) => ({ ...s, may_be_off: true }));
       if (!device?.id && list.length === 1) setV((s) => ({ ...s, snmp_profile: list[0].id }));
     });
   }, []);
 
   const set = (k, x) => {
-    setV((s) => ({ ...s, [k]: x, ...(k === 'switch_device' ? { switch_port: '' } : {}) }));
+    setV((s) => ({ ...s, [k]: x, ...(k === 'switch_device' ? { switch_port: '' } : {}),
+      // printers sleep or are switched off; only a suggestion while the device is new
+      ...(k === 'kind' && !s.id ? { may_be_off: x === 'Drucker' } : {}) }));
     setTest(null);
   };
   const snmp = v.monitor === 'snmp';
@@ -183,14 +188,15 @@ export default function NetDeviceEditor({ device, onClose, onSaved, onDeleted })
         )}
         {test && <div className="full"><TestResult result={test} /></div>}
         {monitored && (
-          <div className="full"><Field field={{ key: 'notify', label: 'Meldungen zu diesem Gerät', type: 'checkbox' }} value={v.notify} onChange={set} /></div>
+          <div className="full"><Field field={{ key: 'notify', label: 'Meldungen zu diesem Gerät', type: 'checkbox' }} value={v.notify} onChange={set} />
+            <Field field={{ key: 'may_be_off', label: 'Darf ausgeschaltet sein: kein Alarm, wenn es nicht antwortet', type: 'checkbox' }} value={v.may_be_off} onChange={set} /></div>
         )}
         {snmp && v.notify && (
           <div className="full net-limits">
             <span className="net-limits-head">Melden ab <span className="faint">leer = allgemeiner Wert aus den Einstellungen, 0 = aus</span></span>
-            {LIMITS.map(([k, l, unit, key]) => (
+            {(device?.printer || v.kind === 'Drucker' ? [TONER, ...LIMITS] : LIMITS).map(([k, l, unit, key]) => (
               <label key={k} className="field">
-                <span>{l} ({unit})</span>
+                <span>{l} ({k === 'toner' ? 'unter %' : unit})</span>
                 <input type="number" min={0} max={k === 'temp' ? 120 : 100} value={v.limits[k] ?? ''} placeholder={limitHint(key)}
                   onChange={(e) => setV((s) => ({ ...s, limits: { ...s.limits, [k]: e.target.value === '' ? undefined : Number(e.target.value) } }))} />
               </label>
