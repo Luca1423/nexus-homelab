@@ -1,0 +1,33 @@
+import { getSetting } from './db.js';
+import { HttpError } from './util.js';
+
+export const NTFY_DEFAULTS = { server: 'https://ntfy.sh', topic: '', token: '' };
+
+const PRIORITY = { error: 4, warning: 3, ok: 2 };
+const TAGS = { error: ['rotating_light'], warning: ['warning'], ok: ['white_check_mark'] };
+
+// Push message via ntfy (https://ntfy.sh or self-hosted). Tapping it opens the Homelab Android app.
+export async function sendNtfy(level, title, message, override, extra = {}) {
+  const c = override || getSetting('ntfy', NTFY_DEFAULTS);
+  if (!c.server || !c.topic) throw new HttpError(400, 'ntfy ist nicht eingerichtet (Server und Thema fehlen)');
+  const res = await fetch(c.server.replace(/\/+$/, '') + '/', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...(c.token ? { Authorization: `Bearer ${c.token}` } : {}) },
+    body: JSON.stringify({
+      topic: c.topic,
+      title,
+      message,
+      priority: PRIORITY[level] || 3,
+      tags: extra.tags || TAGS[level] || [],
+      click: extra.click || 'homelab://open',
+    }),
+    signal: AbortSignal.timeout(10000),
+  }).catch((e) => {
+    const why = e.name === 'TimeoutError' ? 'Zeitüberschreitung' : e.cause?.code || e.cause?.errors?.[0]?.code || e.cause?.message || e.message;
+    throw new HttpError(502, `ntfy-Server nicht erreichbar (${why})`);
+  });
+  if (!res.ok) {
+    const body = await res.text().catch(() => '');
+    throw new HttpError(502, `ntfy antwortet mit ${res.status}${body ? `: ${body.slice(0, 200)}` : ''}`);
+  }
+}

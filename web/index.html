@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="de">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='3' fill='%23b8460a'/><g transform='translate(4 4)'><path d='M6 18V6l12 12V6' fill='none' stroke='white' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'/><circle cx='6' cy='18' r='2.6' fill='white'/><circle cx='6' cy='6' r='2.6' fill='white'/><circle cx='18' cy='18' r='2.6' fill='white'/><circle cx='18' cy='6' r='2.6' fill='white'/></g></svg>" />
+    <title>Nexus</title>
+    <script>
+      try {
+        const t = localStorage.getItem('hl-theme');
+        if (t) document.documentElement.dataset.theme = t;
+        const d = localStorage.getItem('hl-design');
+        if (d) document.documentElement.dataset.design = d;
+        const c = localStorage.getItem('hl-custom-css');
+        if (c) {
+          const el = document.createElement('style');
+          el.id = 'hl-custom';
+          el.textContent = c;
+          document.head.appendChild(el);
+        }
+      } catch {}
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.jsx"></script>
+  </body>
+</html>

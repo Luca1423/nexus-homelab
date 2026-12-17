@@ -1,0 +1,419 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
+import {
+  Upload, FolderPlus, Folder, File, FileText, FileImage, FileVideo, FileAudio, FileArchive, FileCode, FileSpreadsheet, Disc,
+  Download, Pencil, Trash2, ChevronRight, HardDrive, Home, Search, LayoutGrid, List, X, CheckSquare, Eye, ExternalLink,
+} from 'lucide-react';
+import { api, uploadWithProgress } from '../api.js';
+import { Modal, toast } from '../components/ui.jsx';
+import { bytes, dateTime, relative, pct } from '../format.js';
+
+const pref = {
+  get: (k, d) => { try { return localStorage.getItem(`files.${k}`) ?? d; } catch { return d; } },
+  set: (k, v) => { try { localStorage.setItem(`files.${k}`, v); } catch {} },
+};
+
+const TYPES = [
+  ['image', FileImage, '#8b5cf6', /\.(png|jpe?g|gif|webp|bmp|svg|heic|avif|ico)$/i],
+  ['video', FileVideo, '#ec4899', /\.(mp4|webm|mkv|mov|avi|m4v)$/i],
+  ['audio', FileAudio, '#f59e0b', /\.(mp3|wav|ogg|flac|m4a|aac|opus)$/i],
+  ['pdf', FileText, '#ef4444', /\.pdf$/i],
+  ['archive', FileArchive, '#a16207', /\.(zip|tar|gz|tgz|bz2|xz|7z|rar|zst)$/i],
+  ['disk', Disc, '#0e7490', /\.(iso|img|qcow2|vmdk|vdi|raw)$/i],
+  ['sheet', FileSpreadsheet, '#16a34a', /\.(csv|xlsx?|ods)$/i],
+  ['code', FileCode, '#3b82f6', /\.(json|ya?ml|toml|ini|conf|cfg|env|sh|bash|py|js|ts|jsx|tsx|go|rs|c|h|cpp|java|php|rb|sql|xml|html?|css|dockerfile|service)$/i],
+  ['text', FileText, '#64748b', /\.(txt|md|log|rtf|docx?|odt|pem|crt|key|pub)$/i],
+];
+const typeOf = (e) => (e.dir ? null : TYPES.find((t) => t[3].test(e.name)) || null);
+const previewable = (e) => ['image', 'video', 'audio', 'pdf', 'code', 'text', 'sheet'].includes(typeOf(e)?.[0]) && !/\.(docx?|odt|xlsx?|ods|rtf)$/i.test(e.name);
+
+function FileIcon({ entry, size = 18 }) {
+  if (entry.dir) return <Folder size={size} className="file-ic dir" />;
+  const t = typeOf(entry);
+  const Icon = t?.[1] || File;
+  return <Icon size={size} className="file-ic" style={{ color: t?.[2] || 'var(--text-3)' }} />;
+}
+
+function NameDialog({ title, label, initial, action, onSubmit, onClose }) {
+  const [v, setV] = useState(initial || '');
+  const [error, setError] = useState('');
+  const submit = async (e) => {
+    e?.preventDefault();
+    if (!v.trim()) return;
+    try { await onSubmit(v.trim()); } catch (err) { setError(err.message); }
+  };
+  return (
+    <Modal title={title} onClose={onClose}
+      footer={<><div className="spacer" /><button className="btn" onClick={onClose}>Abbrechen</button><button className="btn primary" onClick={submit} disabled={!v.trim()}>{action}</button></>}>
+      <form onSubmit={submit}>
+        <label className="field">
+          <span>{label}</span>
+          <input autoFocus value={v} onChange={(e) => setV(e.target.value)}
+            onFocus={(e) => { const dot = e.target.value.lastIndexOf('.'); e.target.setSelectionRange(0, dot > 0 ? dot : e.target.value.length); }} />
+        </label>
+      </form>
+      {error && <div className="error-box" style={{ marginTop: 12 }}>{error}</div>}
+    </Modal>
+  );
+}
+
+function Preview({ entry, url, downloadUrl, onClose, onPrev, onNext }) {
+  const kind = typeOf(entry)?.[0];
+  const [text, setText] = useState(null);
+  useEffect(() => {
+    const onKey = (e) => { if (e.key === 'ArrowLeft') onPrev?.(); if (e.key === 'ArrowRight') onNext?.(); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onPrev, onNext]);
+  useEffect(() => {
+    setText(null);
+    if (!['code', 'text', 'sheet'].includes(kind)) return;
+    if (entry.size > 512 * 1024) { setText({ big: true }); return; }
+    fetch(url, { credentials: 'same-origin' }).then((r) => r.text()).then((t) => setText({ t })).catch((e) => setText({ error: e.message }));
+  }, [url, kind, entry.size]);
+
+  return (
+    <Modal wide title={entry.name} onClose={onClose}
+      footer={(
+        <>
+          <span className="faint" style={{ fontSize: 12.5 }}>{bytes(entry.size)} · geändert {dateTime(entry.mtime)}</span>
+          <div className="spacer" />
+          {onPrev && <button className="btn" onClick={onPrev}>Vorherige</button>}
+          {onNext && <button className="btn" onClick={onNext}>Nächste</button>}
+          <a className="btn" href={url} target="_blank" rel="noopener noreferrer"><ExternalLink size={14} /> Neuer Tab</a>
+          <a className="btn primary" href={downloadUrl}><Download size={14} /> Herunterladen</a>
+        </>
+      )}>
+      <div className={`file-preview ${['code', 'text', 'sheet'].includes(kind) ? 'text' : ''}`}>
+        {kind === 'image' && <img src={url} alt={entry.name} />}
+        {kind === 'video' && <video src={url} controls autoPlay />}
+        {kind === 'audio' && <audio src={url} controls autoPlay />}
+        {kind === 'pdf' && <iframe src={url} title={entry.name} />}
+        {['code', 'text', 'sheet'].includes(kind) && (
+          !text ? <div className="spinner" /> : text.big ? <div className="empty">Die Datei ist zu groß für die Vorschau. Lade sie herunter, um sie zu öffnen.</div>
+            : text.error ? <div className="error-box">{text.error}</div> : <pre className="file-text">{text.t}</pre>
+        )}
+      </div>
+    </Modal>
+  );
+}
+
+export default function Files() {
+  const location = useLocation();
+  const navigate = useNavigate();
+  const path = decodeURIComponent(location.pathname.replace(/^\/files\/?/, ''));
+  const [entries, setEntries] = useState(null);
+  const [uploads, setUploads] = useState([]);
+  const [over, setOver] = useState(false);
+  const [disk, setDisk] = useState(null);
+  const [stats, setStats] = useState(null);
+  const [query, setQuery] = useState('');
+  const [sort, setSortState] = useState(() => pref.get('sort', 'name'));
+  const [view, setViewState] = useState(() => pref.get('view', 'list'));
+  const [selected, setSelected] = useState(new Set());
+  const [dialog, setDialog] = useState(null);
+  const [preview, setPreview] = useState(null);
+  const input = useRef();
+  const [params, setParams] = useSearchParams();
+  const setSort = (v) => { setSortState(v); pref.set('sort', v); };
+  const setView = (v) => { setViewState(v); pref.set('view', v); };
+
+  const load = () => {
+    api.get(`/api/files?path=${encodeURIComponent(path)}`).then(setEntries).catch((e) => { toast(e.message, true); setEntries([]); });
+    api.get('/api/system').then((s) => setDisk(s.disk)).catch(() => {});
+    api.get('/api/files/stats').then(setStats).catch(() => {});
+  };
+  useEffect(() => { setSelected(new Set()); setQuery(''); load(); }, [path]);
+
+  const join = (name) => (path ? `${path}/${name}` : name);
+  const go = (p) => navigate(`/files${p ? '/' + p.split('/').map(encodeURIComponent).join('/') : ''}`);
+  const rawUrl = (name) => `/api/files/raw?path=${encodeURIComponent(join(name))}`;
+  const downloadUrl = (name) => `/api/files/download?path=${encodeURIComponent(join(name))}`;
+
+  const shown = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    const list = (entries || []).filter((e) => !q || e.name.toLowerCase().includes(q));
+    const cmp = {
+      name: (a, b) => a.name.localeCompare(b.name, 'de', { numeric: true }),
+      size: (a, b) => (b.size || 0) - (a.size || 0),
+      date: (a, b) => b.mtime - a.mtime,
+    }[sort];
+    return list.sort((a, b) => (b.dir - a.dir) || cmp(a, b));
+  }, [entries, query, sort]);
+  const previewList = shown.filter((e) => !e.dir && previewable(e));
+
+  // the global search links to a file with ?open=name
+  useEffect(() => {
+    const name = params.get('open');
+    if (!name || !entries) return;
+    const e = entries.find((x) => x.name === name);
+    if (e && !e.dir && previewable(e)) setPreview(name);
+    else if (e) setQuery(name);
+    setParams({}, { replace: true });
+  }, [entries, params]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const upload = async (files) => {
+    const list = [...files];
+    if (!list.length) return;
+    const batch = list.map((f, i) => ({ id: `${Date.now()}-${i}`, name: f.name, size: f.size, progress: 0, file: f }));
+    setUploads((u) => [...u, ...batch]);
+    for (const item of batch) {
+      const fd = new FormData();
+      fd.append('files', item.file);
+      try {
+        await uploadWithProgress(`/api/files/upload?path=${encodeURIComponent(path)}`, fd, (p) => {
+          setUploads((u) => u.map((x) => (x.id === item.id ? { ...x, progress: p } : x)));
+        });
+      } catch (e) {
+        toast(`${item.name}: ${e.message}`, true);
+      }
+      setUploads((u) => u.filter((x) => x.id !== item.id));
+    }
+    toast(`${list.length} ${list.length === 1 ? 'Datei' : 'Dateien'} hochgeladen`);
+    load();
+  };
+
+  const mkdir = () => setDialog({
+    title: 'Neuer Ordner', label: 'Name des Ordners', action: 'Anlegen', initial: '',
+    onSubmit: async (name) => { await api.post('/api/files/mkdir', { path, name }); setDialog(null); load(); },
+  });
+  const rename = (entry) => setDialog({
+    title: `${entry.dir ? 'Ordner' : 'Datei'} umbenennen`, label: 'Neuer Name', action: 'Umbenennen', initial: entry.name,
+    onSubmit: async (name) => {
+      if (name !== entry.name) await api.post('/api/files/rename', { path: join(entry.name), name });
+      setDialog(null);
+      load();
+    },
+  });
+  const removeMany = async (list) => {
+    const names = list.map((e) => `${e.dir ? '📁 ' : ''}${e.name}`);
+    const msg = list.length === 1
+      ? `${list[0].dir ? 'Ordner (mit gesamtem Inhalt)' : 'Datei'} "${list[0].name}" löschen?`
+      : `${list.length} Einträge löschen?\n\n${names.slice(0, 12).join('\n')}${names.length > 12 ? '\n…' : ''}`;
+    if (!window.confirm(msg)) return;
+    for (const e of list) {
+      try { await api.del(`/api/files?path=${encodeURIComponent(join(e.name))}`); } catch (err) { toast(`${e.name}: ${err.message}`, true); }
+    }
+    setSelected(new Set());
+    load();
+  };
+  const downloadMany = (list) => {
+    // one download per file; browsers may ask once whether multiple downloads are allowed
+    list.filter((e) => !e.dir).forEach((e, i) => setTimeout(() => {
+      const a = document.createElement('a');
+      a.href = downloadUrl(e.name);
+      a.download = e.name;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    }, i * 400));
+  };
+
+  const toggle = (name) => setSelected((s) => { const n = new Set(s); if (n.has(name)) n.delete(name); else n.add(name); return n; });
+  const chosen = shown.filter((e) => selected.has(e.name));
+  const allChosen = shown.length > 0 && chosen.length === shown.length;
+  const open = (e) => {
+    if (e.dir) go(join(e.name));
+    else if (previewable(e)) setPreview(e.name);
+    else window.location.href = downloadUrl(e.name);
+  };
+
+  const crumbs = path ? path.split('/') : [];
+  const folderCount = shown.filter((e) => e.dir).length;
+  const fileCount = shown.length - folderCount;
+  const usedDisk = disk ? disk.total - disk.free : 0;
+  const previewIndex = previewList.findIndex((e) => e.name === preview);
+
+  const actions = (e) => (
+    <div className="btn-group file-actions" onClick={(ev) => ev.stopPropagation()}>
+      {!e.dir && previewable(e) && <button className="btn sm icon opt" title="Vorschau" onClick={() => setPreview(e.name)}><Eye size={14} /></button>}
+      {!e.dir && <a className="btn sm icon opt" title="Herunterladen" href={downloadUrl(e.name)}><Download size={14} /></a>}
+      <button className="btn sm icon" title="Umbenennen" onClick={() => rename(e)}><Pencil size={14} /></button>
+      <button className="btn sm icon danger" title="Löschen" onClick={() => removeMany([e])}><Trash2 size={14} /></button>
+    </div>
+  );
+
+  return (
+    <>
+      <div className="page-head">
+        <div>
+          <h1>Dateien</h1>
+          <div className="sub">Ablage für Konfigurationen, ISOs, Handbücher und Backups</div>
+        </div>
+        <div className="spacer" />
+        <button className="btn" onClick={mkdir}><FolderPlus size={15} /> Ordner</button>
+        <button className="btn primary" onClick={() => input.current.click()}><Upload size={15} /> Hochladen</button>
+        <input ref={input} type="file" multiple hidden onChange={(e) => { upload(e.target.files); e.target.value = ''; }} />
+      </div>
+
+      {(disk || stats) && (
+        <div className="card files-storage">
+          <span className="chip-icon blue"><HardDrive size={16} /></span>
+          <div className="files-storage-main">
+            <div className="files-storage-head">
+              <strong>{stats ? `${bytes(stats.size)} in ${stats.files.toLocaleString('de-DE')} ${stats.files === 1 ? 'Datei' : 'Dateien'}` : 'Speicher'}</strong>
+              {stats && <span className="faint">{stats.folders} Ordner</span>}
+              <div className="spacer" />
+              {disk && <span className="faint">{bytes(disk.free)} frei von {bytes(disk.total)}</span>}
+            </div>
+            {disk && (
+              <div className="files-storage-bar" title={`Belegt: ${bytes(usedDisk)} · davon Portal-Dateien ${bytes(stats?.size || 0)}`}>
+                <div className="other" style={{ width: `${pct(usedDisk - (stats?.size || 0), disk.total)}%` }} />
+                <div className="mine" style={{ width: `${pct(stats?.size || 0, disk.total)}%` }} />
+              </div>
+            )}
+            {disk && (
+              <div className="files-storage-legend">
+                <span><i className="mine" /> Portal-Dateien</span>
+                <span><i className="other" /> Sonstiges auf dem Laufwerk</span>
+                <span><i /> Frei</span>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      <div
+        className={`card files-card ${over ? 'over' : ''}`}
+        onDragOver={(e) => { if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); setOver(true); } }}
+        onDragLeave={(e) => !e.currentTarget.contains(e.relatedTarget) && setOver(false)}
+        onDrop={(e) => { e.preventDefault(); setOver(false); upload(e.dataTransfer.files); }}
+      >
+        {over && <div className="files-drop"><Upload size={34} /><strong>Loslassen zum Hochladen</strong><span>nach {path ? `/${path}` : 'Dateien'}</span></div>}
+
+        <div className="files-bar">
+          <div className="breadcrumb">
+            <button onClick={() => go('')} title="Hauptordner"><Home size={15} /></button>
+            {crumbs.map((c, i) => (
+              <span key={i} className="row" style={{ gap: 4 }}>
+                <ChevronRight size={14} className="faint" />
+                <button onClick={() => go(crumbs.slice(0, i + 1).join('/'))}>{c}</button>
+              </span>
+            ))}
+          </div>
+          <div className="spacer" />
+          <div className="search files-search">
+            <Search size={15} />
+            <input placeholder="In diesem Ordner suchen…" value={query} onChange={(e) => setQuery(e.target.value)} />
+          </div>
+          <select value={sort} onChange={(e) => setSort(e.target.value)} aria-label="Sortierung">
+            <option value="name">Name</option>
+            <option value="date">Zuletzt geändert</option>
+            <option value="size">Größe</option>
+          </select>
+          <div className="seg" role="group" aria-label="Ansicht">
+            <button className={view === 'list' ? 'on' : ''} onClick={() => setView('list')} aria-label="Liste"><List size={15} /></button>
+            <button className={view === 'grid' ? 'on' : ''} onClick={() => setView('grid')} aria-label="Kacheln"><LayoutGrid size={15} /></button>
+          </div>
+        </div>
+
+        {chosen.length > 0 && (
+          <div className="bulk-bar files-bulk">
+            <CheckSquare size={16} />
+            <strong>{chosen.length} ausgewählt</strong>
+            <div className="spacer" />
+            {chosen.some((e) => !e.dir) && <button className="btn sm" onClick={() => downloadMany(chosen)}><Download size={14} /> Herunterladen</button>}
+            <button className="btn sm danger" onClick={() => removeMany(chosen)}><Trash2 size={14} /> Löschen</button>
+            <button className="btn sm ghost" onClick={() => setSelected(new Set())}><X size={14} /> Aufheben</button>
+          </div>
+        )}
+
+        {uploads.length > 0 && (
+          <div className="files-uploads">
+            {uploads.map((u) => (
+              <div key={u.id} className="files-upload">
+                <FileIcon entry={{ name: u.name }} size={16} />
+                <span className="files-upload-name">{u.name}</span>
+                <span className="faint mono">{bytes(u.size * u.progress)} / {bytes(u.size)}</span>
+                <div className="bar"><div style={{ width: `${u.progress * 100}%` }} /></div>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {!entries ? (
+          <div className="empty"><div className="spinner" style={{ margin: '0 auto' }} /></div>
+        ) : entries.length === 0 ? (
+          <div className="empty files-empty">
+            <Upload size={34} />
+            <strong>{path ? 'Dieser Ordner ist leer' : 'Noch keine Dateien'}</strong>
+            <div>Ziehe Dateien hierher oder lade sie hoch.</div>
+            <div className="row" style={{ justifyContent: 'center', marginTop: 12 }}>
+              <button className="btn primary" onClick={() => input.current.click()}><Upload size={15} /> Hochladen</button>
+              <button className="btn" onClick={mkdir}><FolderPlus size={15} /> Ordner</button>
+            </div>
+          </div>
+        ) : !shown.length ? (
+          <div className="empty">Nichts gefunden für „{query}“.</div>
+        ) : view === 'grid' ? (
+          <div className="files-grid">
+            {shown.map((e) => {
+              const isImg = typeOf(e)?.[0] === 'image';
+              return (
+                <div key={e.name} className={`files-tile ${selected.has(e.name) ? 'selected' : ''}`} role="button" tabIndex={0}
+                  onClick={() => open(e)} onKeyDown={(ev) => ev.key === 'Enter' && open(e)} title={e.name}>
+                  <label className="files-check" onClick={(ev) => ev.stopPropagation()}>
+                    <input type="checkbox" checked={selected.has(e.name)} onChange={() => toggle(e.name)} aria-label="Auswählen" />
+                  </label>
+                  <div className="files-thumb">
+                    {isImg ? <img src={rawUrl(e.name)} alt="" loading="lazy" /> : <FileIcon entry={e} size={40} />}
+                  </div>
+                  <div className="files-tile-name">{e.name}</div>
+                  <div className="files-tile-meta">{e.dir ? 'Ordner' : bytes(e.size)} · {relative(e.mtime)}</div>
+                  {actions(e)}
+                </div>
+              );
+            })}
+          </div>
+        ) : (
+          <div className="table-wrap">
+            <table className="table files-table">
+              <thead>
+                <tr>
+                  <th style={{ width: 34 }}>
+                    <input type="checkbox" checked={allChosen} onChange={() => setSelected(allChosen ? new Set() : new Set(shown.map((e) => e.name)))} aria-label="Alle auswählen" />
+                  </th>
+                  <th>Name</th><th className="num">Größe</th><th>Geändert</th><th />
+                </tr>
+              </thead>
+              <tbody>
+                {shown.map((e) => (
+                  <tr key={e.name} className={`clickable ${selected.has(e.name) ? 'selected' : ''}`} onClick={() => open(e)}>
+                    <td onClick={(ev) => ev.stopPropagation()}>
+                      <input type="checkbox" checked={selected.has(e.name)} onChange={() => toggle(e.name)} aria-label="Auswählen" />
+                    </td>
+                    <td>
+                      <span className="row" style={{ gap: 10 }}>
+                        <FileIcon entry={e} />
+                        <span className="files-name" style={{ fontWeight: e.dir ? 600 : 450 }}>{e.name}</span>
+                      </span>
+                    </td>
+                    <td className="num mono faint">{e.dir ? '' : bytes(e.size)}</td>
+                    <td className="nowrap faint" title={dateTime(e.mtime)}>{relative(e.mtime)}</td>
+                    <td>{actions(e)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        {entries?.length > 0 && (
+          <div className="files-foot">
+            {folderCount > 0 && `${folderCount} Ordner`}{folderCount > 0 && fileCount > 0 && ' · '}
+            {fileCount > 0 && `${fileCount} ${fileCount === 1 ? 'Datei' : 'Dateien'} · ${bytes(shown.reduce((a, e) => a + (e.size || 0), 0))}`}
+            <div className="spacer" />
+            <span className="faint">Dateien einfach hierher ziehen zum Hochladen</span>
+          </div>
+        )}
+      </div>
+
+      {dialog && <NameDialog {...dialog} onClose={() => setDialog(null)} />}
+      {preview && previewIndex >= 0 && (
+        <Preview entry={previewList[previewIndex]} url={rawUrl(preview)} downloadUrl={downloadUrl(preview)} onClose={() => setPreview(null)}
+          onPrev={previewIndex > 0 ? () => setPreview(previewList[previewIndex - 1].name) : null}
+          onNext={previewIndex < previewList.length - 1 ? () => setPreview(previewList[previewIndex + 1].name) : null} />
+      )}
+    </>
+  );
+}

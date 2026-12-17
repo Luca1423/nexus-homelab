@@ -1,0 +1,840 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import {
+  Bell, CalendarDays, Check, ChevronLeft, ChevronRight, Columns3, Inbox, LayoutGrid, Link2, ListChecks, MapPin, Plus, Repeat,
+  Settings, Trash2, X, Clock, Eraser, Pencil,
+} from 'lucide-react';
+import { api } from '../api.js';
+import { Modal, toast } from '../components/ui.jsx';
+import {
+  PRIORITIES, REMIND_OPTIONS, WD_LONG, WD_SHORT, addDays, addMonthsIso, diffDays, fmtDay, isoWeek, monthStart, parseIso, parseQuick,
+  relDay, remindLabel, repeatLabel, todayIso, weekStart, weekdayOf,
+} from '../planner.js';
+
+// Planer: week board (default), month grid and task lists. Tasks, own events and read-only layers
+// (waste collection, holidays, fixed costs, trips …) come from /api/planner. CSS prefix `pl-`.
+
+const LIST_COLORS = ['#64748b', '#2563eb', '#16a34a', '#d97706', '#dc2626', '#7c3aed', '#0891b2', '#db2777', '#65a30d', '#ea580c'];
+const EVENT_COLORS = ['#2563eb', '#16a34a', '#d97706', '#dc2626', '#7c3aed', '#0891b2', '#db2777', '#64748b'];
+const useMobile = () => {
+  const q = '(max-width: 860px)';
+  const [m, setM] = useState(() => window.matchMedia(q).matches);
+  useEffect(() => {
+    const mq = window.matchMedia(q);
+    const on = () => setM(mq.matches);
+    mq.addEventListener('change', on);
+    return () => mq.removeEventListener('change', on);
+  }, []);
+  return m;
+};
+
+// items of one day in board order: holiday banner apart, then bins, all-day spans, timed, open tasks, other layers
+function dayItems(items, iso) {
+  const list = items.filter((i) => (i.end_date ? i.date <= iso && iso <= i.end_date : i.date === iso));
+  const rank = (i) => {
+    if (i.source === 'waste') return 0;
+    if (i.end_date || (i.kind === 'event' && !i.time) || (i.source === 'trips' && !i.time)) return 1;
+    if (i.time) return 2;
+    if (i.kind === 'task') return 3;
+    return 4;
+  };
+  return {
+    holidays: list.filter((i) => i.source === 'holidays'),
+    rest: list.filter((i) => i.source !== 'holidays').sort((a, b) => rank(a) - rank(b) || (a.time || '').localeCompare(b.time || '') || (a.done ? 1 : 0) - (b.done ? 1 : 0) || (b.priority || 0) - (a.priority || 0)),
+  };
+}
+
+function Check0({ done, priority, disabled, onClick, small }) {
+  const color = PRIORITIES[priority || 0]?.[2];
+  return (
+    <button type="button" className={`pl-check ${done ? 'done' : ''} ${small ? 'sm' : ''}`} style={color && !done ? { borderColor: color } : undefined}
+      disabled={disabled} onClick={(e) => { e.stopPropagation(); onClick?.(); }} aria-label={done ? 'Als offen markieren' : 'Erledigt'}>
+      {done && <Check size={small ? 10 : 12} strokeWidth={3.2} />}
+    </button>
+  );
+}
+
+// ---------- quick add ----------
+
+function QuickAdd({ lists, defaults = {}, onCreated, autoFocus, placeholder = 'Neue Aufgabe oder Termin – z. B. „Müll rausbringen jeden Do 18 Uhr #haushalt“', compact, inputRef }) {
+  const [text, setText] = useState('');
+  const [kind, setKind] = useState(null); // null = as parsed
+  const [busy, setBusy] = useState(false);
+  const p = useMemo(() => parseQuick(text, { lists, today: todayIso() }), [text, lists]);
+  const effKind = kind || p.kind;
+
+  const submit = async () => {
+    if (!p.title || busy) return;
+    setBusy(true);
+    try {
+      const date = p.date || defaults.date || null;
+      if (effKind === 'event') {
+        await api.post('/api/planner/events', {
+          title: p.title, start_date: date || todayIso(), start_time: p.time, end_time: p.endTime, location: p.location, repeat: p.repeat, remind: p.remind,
+        });
+        toast(`Termin „${p.title}“ angelegt`);
+      } else {
+        await api.post('/api/planner/tasks', {
+          title: p.title, due_date: date, due_time: p.time, repeat: p.repeat, priority: p.priority, list_id: p.listId || defaults.listId || undefined, remind: p.remind,
+        });
+      }
+      setText('');
+      setKind(null);
+      onCreated?.();
+    } catch (e) { toast(e.message, true); } finally { setBusy(false); }
+  };
+
+  return (
+    <div className={`pl-quick ${compact ? 'compact' : ''}`}>
+      <div className="pl-quick-box">
+        <Plus size={compact ? 15 : 18} className="pl-quick-plus" />
+        <input ref={inputRef} value={text} onChange={(e) => setText(e.target.value)} placeholder={placeholder} autoFocus={autoFocus}
+          onKeyDown={(e) => { if (e.key === 'Enter') submit(); if (e.key === 'Escape') { setText(''); e.currentTarget.blur(); } }} aria-label="Schnell-Eingabe" />
+        {text && !compact && <button className="btn sm primary" onClick={submit} disabled={busy || !p.title}>Anlegen</button>}
+      </div>
+      {text.trim() && (
+        <div className="pl-chips">
+          <span className="seg pl-kind">
+            <button type="button" className={effKind === 'task' ? 'on' : ''} onClick={() => setKind('task')}>Aufgabe</button>
+            <button type="button" className={effKind === 'event' ? 'on' : ''} onClick={() => setKind('event')}>Termin</button>
+          </span>
+          {!p.date && defaults.date && <span className="pl-chip">{relDay(defaults.date)}</span>}
+          {p.chips.map(([k, label]) => <span key={k} className={`pl-chip ${k}`}>{label}</span>)}
+          {!p.chips.length && !defaults.date && <span className="faint">ohne Datum</span>}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ---------- repetition editor ----------
+
+function RepeatEditor({ value, onChange, anchor }) {
+  const r = value || null;
+  const set = (patch) => onChange({ ...(r || { every: 1, unit: 'week' }), ...patch });
+  const unitLabel = { day: ['Tag', 'Tage'], week: ['Woche', 'Wochen'], month: ['Monat', 'Monate'], year: ['Jahr', 'Jahre'] };
+  return (
+    <div className="pl-repeat">
+      <select value={r ? r.unit : ''} onChange={(e) => {
+        const unit = e.target.value;
+        if (!unit) return onChange(null);
+        onChange({ every: r?.every || 1, unit, ...(unit === 'week' && anchor ? { days: [weekdayOf(anchor)] } : {}), ...(r?.from ? { from: r.from } : {}), ...(r?.until ? { until: r.until } : {}) });
+      }} aria-label="Wiederholung">
+        <option value="">Nicht wiederholen</option>
+        <option value="day">Täglich / alle n Tage</option>
+        <option value="week">Wöchentlich / alle n Wochen</option>
+        <option value="month">Monatlich / alle n Monate</option>
+        <option value="year">Jährlich</option>
+      </select>
+      {r && (
+        <>
+          <div className="row wrap" style={{ gap: 8 }}>
+            <span className="faint">alle</span>
+            <input type="number" min={1} max={365} value={r.every || 1} onChange={(e) => set({ every: Math.max(1, Number(e.target.value) || 1) })} style={{ width: 70 }} aria-label="Intervall" />
+            <span className="faint">{unitLabel[r.unit][(r.every || 1) === 1 ? 0 : 1]}</span>
+          </div>
+          {r.unit === 'week' && (
+            <div className="pl-wd">
+              {[1, 2, 3, 4, 5, 6, 0].map((d) => {
+                const on = r.days?.includes(d);
+                return <button key={d} type="button" className={on ? 'on' : ''} onClick={() => set({ days: on ? r.days.filter((x) => x !== d) : [...(r.days || []), d] })}>{WD_SHORT[d]}</button>;
+              })}
+            </div>
+          )}
+          <div className="row wrap" style={{ gap: 14 }}>
+            <label className="check"><input type="checkbox" checked={r.from === 'done'} onChange={(e) => set({ from: e.target.checked ? 'done' : undefined })} /> ab Erledigung zählen</label>
+            <label className="row" style={{ gap: 6 }}><span className="faint">bis</span><input type="date" value={r.until || ''} onChange={(e) => set({ until: e.target.value || undefined })} style={{ width: 'auto' }} /></label>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+// ---------- task drawer ----------
+
+function TaskDrawer({ id, lists, onClose, onChanged }) {
+  const [t, setT] = useState(null);
+  const [sub, setSub] = useState('');
+  const timer = useRef();
+  const pending = useRef({});
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
+  const changedRef = useRef(onChanged);
+  changedRef.current = onChanged;
+
+  const load = useCallback(() => api.get(`/api/planner/tasks/${id}`).then(setT).catch((e) => { toast(e.message, true); closeRef.current(); }), [id]);
+  useEffect(() => { load(); }, [load]);
+
+  const flush = useCallback(async () => {
+    clearTimeout(timer.current);
+    const patch = pending.current;
+    pending.current = {};
+    if (!Object.keys(patch).length) return;
+    try {
+      const saved = await api.put(`/api/planner/tasks/${id}`, patch);
+      // keep what was typed since the request went out
+      setT((x) => (x ? { ...x, ...saved, ...pending.current, subtasks: x.subtasks, history: x.history } : x));
+      changedRef.current();
+    } catch (e) { toast(e.message, true); load(); }
+  }, [id, load]);
+  useEffect(() => () => { flush(); }, [flush]);
+
+  // text fields save after a pause, everything else right away
+  const change = (patch, delay = 0) => {
+    setT((x) => ({ ...x, ...patch }));
+    Object.assign(pending.current, patch);
+    clearTimeout(timer.current);
+    timer.current = setTimeout(flush, delay);
+  };
+
+  const toggle = async (task, done) => {
+    try {
+      const res = await api.post(`/api/planner/tasks/${task.id}/done`, { done });
+      if (task.id === id && done && t.repeat && res.due_date) toast(`Erledigt – wieder fällig ${relDay(res.due_date)}`);
+      await load();
+      onChanged();
+    } catch (e) { toast(e.message, true); }
+  };
+  const addSub = async () => {
+    if (!sub.trim()) return;
+    try { await api.post('/api/planner/tasks', { title: sub.trim(), parent_id: id }); setSub(''); load(); onChanged(); } catch (e) { toast(e.message, true); }
+  };
+  const remove = async () => {
+    if (!window.confirm(`„${t.title}“ löschen?`)) return;
+    await api.del(`/api/planner/tasks/${id}`).catch((e) => toast(e.message, true));
+    onChanged();
+    onClose();
+  };
+
+  return (
+    <>
+      <div className="pl-scrim" onClick={() => { flush(); onClose(); }} />
+      <aside className="pl-drawer" role="dialog" aria-label="Aufgabe">
+        {!t ? <div className="center-screen"><div className="spinner" /></div> : (
+          <>
+            <div className="pl-drawer-head">
+              <Check0 done={!!t.done_at} priority={t.priority} onClick={() => { flush().then(() => toggle(t, !t.done_at)); }} />
+              <textarea className="pl-title-input" rows={1} value={t.title} onChange={(e) => change({ title: e.target.value.replace(/\n/g, ' ') }, 600)} aria-label="Titel" />
+              <button className="btn icon ghost" onClick={() => { flush(); onClose(); }} aria-label="Schließen"><X size={18} /></button>
+            </div>
+            <div className="pl-drawer-body">
+              <div className="pl-form">
+                <label className="field"><span>Liste</span>
+                  <select value={t.list_id} onChange={(e) => change({ list_id: Number(e.target.value) })} disabled={!!t.parent_id}>
+                    {lists.filter((l) => !l.archived || l.id === t.list_id).map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}
+                  </select>
+                </label>
+                <div className="pl-2">
+                  <label className="field"><span>Fällig am</span>
+                    <input type="date" value={t.due_date || ''} onChange={(e) => change({ due_date: e.target.value || null, ...(e.target.value ? {} : { repeat: null, due_time: null }) })} />
+                  </label>
+                  <label className="field"><span>Uhrzeit</span>
+                    <input type="time" value={t.due_time || ''} disabled={!t.due_date} onChange={(e) => change({ due_time: e.target.value || null })} />
+                  </label>
+                </div>
+                {t.due_date && (
+                  <label className="field"><span>Wiederholen</span>
+                    <RepeatEditor value={t.repeat} anchor={t.due_date} onChange={(repeat) => change({ repeat }, 400)} />
+                  </label>
+                )}
+                <label className="field"><span>Priorität</span>
+                  <span className="seg pl-prio">
+                    {PRIORITIES.map(([v, label, color]) => (
+                      <button key={v} type="button" className={(t.priority || 0) === v ? 'on' : ''} onClick={() => change({ priority: v })}>
+                        {color && <i style={{ background: color }} />}{label}
+                      </button>
+                    ))}
+                  </span>
+                </label>
+                {t.due_date && (
+                  <label className="field"><span>Erinnerung</span>
+                    <select value={t.remind ?? ''} onChange={(e) => change({ remind: e.target.value === '' ? null : Number(e.target.value) })}>
+                      {REMIND_OPTIONS.map(([v, l]) => <option key={l} value={v}>{l}</option>)}
+                    </select>
+                    {t.remind != null && !t.due_time && <span className="hint">Ohne Uhrzeit gilt 9:00 Uhr.</span>}
+                  </label>
+                )}
+                <label className="field"><span>Notizen</span>
+                  <textarea value={t.notes || ''} onChange={(e) => change({ notes: e.target.value }, 800)} placeholder="Details, Links, Nummern …" rows={4} />
+                </label>
+              </div>
+
+              {!t.parent_id && (
+                <section className="pl-subs">
+                  <h3>Unteraufgaben {t.subtasks.length > 0 && <span className="faint">{t.subtasks.filter((s) => s.done_at).length}/{t.subtasks.length}</span>}</h3>
+                  {t.subtasks.map((s) => (
+                    <div key={s.id} className={`pl-sub ${s.done_at ? 'done' : ''}`}>
+                      <Check0 small done={!!s.done_at} onClick={() => toggle(s, !s.done_at)} />
+                      <span>{s.title}</span>
+                      <button className="btn sm icon ghost" onClick={() => api.del(`/api/planner/tasks/${s.id}`).then(() => { load(); onChanged(); })} aria-label="Unteraufgabe löschen"><X size={14} /></button>
+                    </div>
+                  ))}
+                  <div className="pl-sub add">
+                    <Plus size={14} className="faint" />
+                    <input value={sub} onChange={(e) => setSub(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && addSub()} placeholder="Unteraufgabe hinzufügen" />
+                  </div>
+                </section>
+              )}
+
+              {t.link?.url && (
+                <Link to={t.link.url} className="pl-link" onClick={onClose}><Link2 size={15} /> {t.link.title || 'Verknüpfter Eintrag'}</Link>
+              )}
+
+              {t.history?.length > 0 && (
+                <section className="pl-history">
+                  <h3>Zuletzt erledigt</h3>
+                  {t.history.slice(0, 8).map((h) => (
+                    <div key={h.done_at} className="row"><Check size={13} className="faint" /> <span>{h.due_date ? fmtDay(h.due_date) : '–'}</span><span className="faint">erledigt {new Date(h.done_at).toLocaleDateString('de-DE')}</span></div>
+                  ))}
+                </section>
+              )}
+            </div>
+            <div className="pl-drawer-foot">
+              <span className="faint">Angelegt {new Date(t.created_at).toLocaleDateString('de-DE')}</span>
+              <div className="spacer" />
+              <button className="btn danger" onClick={remove}><Trash2 size={15} /> Löschen</button>
+            </div>
+          </>
+        )}
+      </aside>
+    </>
+  );
+}
+
+// ---------- event dialog ----------
+
+function EventModal({ id, date, preset, onClose, onChanged }) {
+  const [e, setE] = useState(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    if (id) api.get(`/api/planner/events/${id}`).then(setE).catch((err) => { toast(err.message, true); onClose(); });
+    else setE({ title: '', start_date: date || todayIso(), start_time: '', end_date: '', end_time: '', location: '', notes: '', color: '', repeat: null, remind: null, ...preset });
+  // only a different event starts over; onClose is a new function on every render
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [id, date]);
+  if (!e) return null;
+  const set = (patch) => setE((x) => ({ ...x, ...patch }));
+  const allDay = !e.start_time;
+
+  const save = async () => {
+    setBusy(true);
+    try {
+      if (id) await api.put(`/api/planner/events/${id}`, e); else await api.post('/api/planner/events', e);
+      onChanged();
+      onClose();
+    } catch (err) { toast(err.message, true); } finally { setBusy(false); }
+  };
+  const remove = async (only) => {
+    try {
+      await api.del(`/api/planner/events/${id}${only ? `?date=${date}` : ''}`);
+      onChanged();
+      onClose();
+    } catch (err) { toast(err.message, true); }
+  };
+
+  return (
+    <Modal title={id ? 'Termin bearbeiten' : 'Neuer Termin'} onClose={onClose} footer={(
+      <>
+        {id && (e.repeat
+          ? <><button className="btn danger" onClick={() => remove(true)}>Nur am {fmtDay(date)} löschen</button><button className="btn danger" onClick={() => window.confirm('Die ganze Serie löschen?') && remove(false)}>Serie löschen</button></>
+          : <button className="btn danger" onClick={() => window.confirm(`„${e.title}“ löschen?`) && remove(false)}><Trash2 size={15} /> Löschen</button>)}
+        <div className="spacer" />
+        <button className="btn" onClick={onClose}>Abbrechen</button>
+        <button className="btn primary" onClick={save} disabled={busy || !e.title.trim()}>Speichern</button>
+      </>
+    )}>
+      <div className="pl-form">
+        <label className="field"><span>Titel</span><input value={e.title} onChange={(x) => set({ title: x.target.value })} autoFocus={!id} onKeyDown={(x) => x.key === 'Enter' && save()} /></label>
+        <label className="check"><input type="checkbox" checked={allDay} onChange={(x) => set(x.target.checked ? { start_time: '', end_time: '' } : { start_time: '09:00', end_time: '10:00' })} /> Ganztägig</label>
+        <div className="pl-2">
+          <label className="field"><span>Beginn</span><input type="date" value={e.start_date} onChange={(x) => set({ start_date: x.target.value })} /></label>
+          {!allDay && <label className="field"><span>Uhrzeit</span><input type="time" value={e.start_time || ''} onChange={(x) => set({ start_time: x.target.value })} /></label>}
+        </div>
+        <div className="pl-2">
+          <label className="field"><span>Ende {allDay ? '(mehrtägig)' : ''}</span><input type="date" value={e.end_date || ''} min={e.start_date} onChange={(x) => set({ end_date: x.target.value })} /></label>
+          {!allDay && <label className="field"><span>Uhrzeit</span><input type="time" value={e.end_time || ''} onChange={(x) => set({ end_time: x.target.value })} /></label>}
+        </div>
+        <label className="field"><span>Ort</span><input value={e.location || ''} onChange={(x) => set({ location: x.target.value })} placeholder="optional" /></label>
+        <label className="field"><span>Wiederholen</span><RepeatEditor value={e.repeat} anchor={e.start_date} onChange={(repeat) => set({ repeat })} /></label>
+        <div className="pl-2">
+          <label className="field"><span>Erinnerung</span>
+            <select value={e.remind ?? ''} onChange={(x) => set({ remind: x.target.value === '' ? null : Number(x.target.value) })}>
+              {REMIND_OPTIONS.map(([v, l]) => <option key={l} value={v}>{l}</option>)}
+            </select>
+          </label>
+          <label className="field"><span>Farbe</span>
+            <span className="pl-swatches">
+              {EVENT_COLORS.map((c) => <button key={c} type="button" className={(e.color || EVENT_COLORS[0]) === c ? 'on' : ''} style={{ background: c }} onClick={() => set({ color: c })} aria-label={c} />)}
+            </span>
+          </label>
+        </div>
+        <label className="field"><span>Notizen</span><textarea value={e.notes || ''} onChange={(x) => set({ notes: x.target.value })} rows={3} /></label>
+      </div>
+    </Modal>
+  );
+}
+
+// ---------- list dialog ----------
+
+function ListModal({ list, onClose, onChanged }) {
+  const [l, setL] = useState(list || { name: '', color: LIST_COLORS[1], kind: 'tasks' });
+  const save = async () => {
+    try {
+      if (list?.id) await api.put(`/api/planner/lists/${list.id}`, l); else await api.post('/api/planner/lists', l);
+      onChanged(); onClose();
+    } catch (e) { toast(e.message, true); }
+  };
+  const remove = async () => {
+    if (!window.confirm(`Liste „${list.name}“ mit ${list.open} offenen Aufgaben löschen?`)) return;
+    try { await api.del(`/api/planner/lists/${list.id}`); onChanged(); onClose(); } catch (e) { toast(e.message, true); }
+  };
+  return (
+    <Modal title={list?.id ? 'Liste bearbeiten' : 'Neue Liste'} onClose={onClose} footer={(
+      <>
+        {list?.id && <button className="btn danger" onClick={remove}><Trash2 size={15} /> Löschen</button>}
+        <div className="spacer" />
+        <button className="btn" onClick={onClose}>Abbrechen</button>
+        <button className="btn primary" onClick={save} disabled={!l.name.trim()}>Speichern</button>
+      </>
+    )}>
+      <div className="pl-form">
+        <label className="field"><span>Name</span><input value={l.name} onChange={(e) => setL({ ...l, name: e.target.value })} autoFocus onKeyDown={(e) => e.key === 'Enter' && save()} /></label>
+        <label className="field"><span>Farbe</span>
+          <span className="pl-swatches">{LIST_COLORS.map((c) => <button key={c} type="button" className={l.color === c ? 'on' : ''} style={{ background: c }} onClick={() => setL({ ...l, color: c })} aria-label={c} />)}</span>
+        </label>
+        {list?.id && <label className="check"><input type="checkbox" checked={!!l.archived} onChange={(e) => setL({ ...l, archived: e.target.checked })} /> Archiviert (in der Übersicht ausblenden)</label>}
+      </div>
+    </Modal>
+  );
+}
+
+// ---------- board item ----------
+
+function Item({ it, onTask, onEvent, onToggle, onCheck, dragging, setDragging, compact }) {
+  const navigate = useNavigate();
+  if (it.source === 'waste') {
+    return (
+      <button type="button" className={`pl-item waste ${it.done ? 'done' : ''}`} onClick={() => onCheck(it)} title={it.done ? 'Rausgestellt – nochmal tippen zum Zurücknehmen' : 'Als rausgestellt abhaken'}>
+        <i className="pl-bin" style={{ background: it.color || '#78716c' }} />
+        <span>{it.title}</span>
+        {it.done && <Check size={13} className="pl-ok" />}
+      </button>
+    );
+  }
+  if (it.kind === 'task') {
+    const canDrag = !it.projected && !it.logged && !compact;
+    const late = !it.done && !it.projected && it.date && it.date < todayIso();
+    return (
+      <div className={`pl-item task ${it.done ? 'done' : ''} ${late ? 'late' : ''} ${it.projected ? 'projected' : ''} ${dragging === it.id ? 'drag' : ''}`}
+        draggable={canDrag} onDragStart={(e) => { e.dataTransfer.setData('text/plain', `task:${it.id}`); e.dataTransfer.effectAllowed = 'move'; setDragging?.(it.id); }}
+        onDragEnd={() => setDragging?.(null)} onClick={() => onTask(it.id)} role="button" tabIndex={0} onKeyDown={(e) => e.key === 'Enter' && onTask(it.id)}>
+        <Check0 small done={it.done} priority={it.priority} disabled={it.projected || it.logged} onClick={() => onToggle(it)} />
+        <span className="pl-item-text">
+          <span className="pl-item-title">{it.title}</span>
+          {!compact && (it.time || it.repeat || it.sub) && (
+            <span className="pl-item-meta">
+              {it.time && <><Clock size={11} />{it.time}</>}
+              {it.repeat && <Repeat size={11} />}
+              {it.color && <i className="pl-dot" style={{ background: it.color }} />}{it.sub}
+            </span>
+          )}
+        </span>
+      </div>
+    );
+  }
+  if (it.kind === 'event') {
+    return (
+      <button type="button" className={`pl-item event ${it.end_date ? 'span' : ''}`} style={{ '--c': it.color || 'var(--accent)' }} onClick={() => onEvent(it.id, it.date)}>
+        <span className="pl-item-text">
+          <span className="pl-item-title">{it.time && <b>{it.time}</b>}{it.title}</span>
+          {!compact && (it.sub || it.end_time) && <span className="pl-item-meta">{it.end_time && <>bis {it.end_time}</>}{it.sub && <><MapPin size={11} />{it.sub}</>}</span>}
+        </span>
+        {it.repeat && !compact && <Repeat size={12} className="faint" />}
+      </button>
+    );
+  }
+  // read-only layers
+  return (
+    <button type="button" className={`pl-item layer ${it.source} ${it.end_date ? 'span' : ''}`} style={{ '--c': it.color }} onClick={() => it.url && navigate(it.url)} title={[it.title, it.sub].filter(Boolean).join(' · ')}>
+      <span className="pl-item-text">
+        <span className="pl-item-title">{it.time && <b>{it.time}</b>}{it.title}</span>
+        {!compact && it.sub && <span className="pl-item-meta">{it.sub}</span>}
+      </span>
+    </button>
+  );
+}
+
+// ---------- week board ----------
+
+function WeekBoard({ anchor, items, tasks, lists, overdue, mobile, actions, reload }) {
+  const start = weekStart(anchor);
+  const today = todayIso();
+  const days = Array.from({ length: 7 }, (_, i) => addDays(start, i));
+  const [dragging, setDragging] = useState(null);
+  const [over, setOver] = useState(null);
+  const [adding, setAdding] = useState(null);
+  const [showPast, setShowPast] = useState(false);
+  const undated = tasks.filter((t) => !t.parent_id && !t.done_at && !t.due_date);
+
+  const drop = async (e, date) => {
+    e.preventDefault();
+    setOver(null);
+    const [type, id] = (e.dataTransfer.getData('text/plain') || '').split(':');
+    if (type !== 'task') return;
+    try { await api.put(`/api/planner/tasks/${id}`, { due_date: date }); reload(); } catch (err) { toast(err.message, true); }
+  };
+  const dropProps = (key, date) => ({
+    onDragOver: (e) => { if (dragging) { e.preventDefault(); setOver(key); } },
+    onDragLeave: (e) => { if (!e.currentTarget.contains(e.relatedTarget)) setOver((o) => (o === key ? null : o)); },
+    onDrop: (e) => drop(e, date),
+  });
+  const visibleDays = mobile && !showPast && days.includes(today) ? days.filter((d) => d >= today) : days;
+  const sideOverdue = overdue.filter((t) => !visibleDays.includes(t.due_date));
+
+  const side = (
+    <div className={`pl-col pl-side ${over === 'none' ? 'over' : ''}`} {...dropProps('none', null)}>
+      {sideOverdue.length > 0 && (
+        <>
+          <h4 className="pl-col-title err">Überfällig <span>{sideOverdue.length}</span></h4>
+          {sideOverdue.map((t) => (
+            <Item key={t.id} it={{ key: `o${t.id}`, kind: 'task', id: t.id, title: t.title, priority: t.priority, time: t.due_time, repeat: !!t.repeat, sub: relDay(t.due_date), color: t.list?.color }}
+              {...actions} dragging={dragging} setDragging={setDragging} />
+          ))}
+        </>
+      )}
+      <h4 className="pl-col-title">Ohne Datum <span>{undated.length}</span></h4>
+      {undated.map((t) => (
+        <Item key={t.id} it={{ key: `u${t.id}`, kind: 'task', id: t.id, title: t.title, priority: t.priority, color: lists.find((l) => l.id === t.list_id)?.color, sub: lists.find((l) => l.id === t.list_id)?.name }}
+          {...actions} dragging={dragging} setDragging={setDragging} />
+      ))}
+      {!undated.length && <p className="pl-hint">Aufgaben ohne Datum landen hier.</p>}
+      {!mobile && <p className="pl-hint">Ziehen auf einen Tag plant eine Aufgabe ein, zurück hierher nimmt das Datum weg.</p>}
+      {adding === 'none' ? <QuickAdd compact lists={lists} autoFocus onCreated={() => { reload(); }} placeholder="Aufgabe ohne Datum" />
+        : <button className="pl-add" onClick={() => setAdding('none')}><Plus size={13} /> hinzufügen</button>}
+    </div>
+  );
+
+  return (
+    <div className={`pl-board ${dragging ? 'dragging' : ''}`}>
+      {!mobile && side}
+      {mobile && days.includes(today) && !showPast && days[0] < today && (
+        <button className="btn sm ghost pl-past" onClick={() => setShowPast(true)}>Vergangene Tage dieser Woche zeigen</button>
+      )}
+      {visibleDays.map((d) => {
+        const { holidays, rest } = dayItems(items, d);
+        const wd = weekdayOf(d);
+        return (
+          <div key={d} className={`pl-col pl-day ${d === today ? 'today' : ''} ${d < today ? 'past' : ''} ${wd === 0 || wd === 6 ? 'we' : ''} ${over === d ? 'over' : ''}`} {...dropProps(d, d)}>
+            <div className="pl-day-head">
+              <span>{mobile ? `${WD_LONG[wd]}${d === today ? ' · Heute' : ''}` : WD_SHORT[wd]}</span>
+              <b>{Number(d.slice(8))}{mobile && <small>.{Number(d.slice(5, 7))}.</small>}</b>
+            </div>
+            {holidays.map((h) => <div key={h.key} className="pl-holiday">{h.title}</div>)}
+            {rest.map((it) => <Item key={it.key} it={it} {...actions} dragging={dragging} setDragging={setDragging} />)}
+            {adding === d
+              ? <QuickAdd compact lists={lists} autoFocus defaults={{ date: d }} onCreated={reload} placeholder="Aufgabe, z. B. „Arzt 9 Uhr“" />
+              : <button className="pl-add" onClick={() => setAdding(d)}><Plus size={13} /> hinzufügen</button>}
+          </div>
+        );
+      })}
+      {mobile && side}
+    </div>
+  );
+}
+
+// ---------- month grid ----------
+
+function MonthGrid({ anchor, items, onPick, actions }) {
+  const first = monthStart(anchor);
+  const start = weekStart(first);
+  const month = first.slice(0, 7);
+  const today = todayIso();
+  const weeks = Math.ceil((diffDays(start, first) + new Date(+first.slice(0, 4), +first.slice(5, 7), 0).getDate()) / 7);
+  const days = Array.from({ length: weeks * 7 }, (_, i) => addDays(start, i));
+  return (
+    <div className="pl-month">
+      {[1, 2, 3, 4, 5, 6, 0].map((d) => <div key={d} className="pl-month-wd">{WD_SHORT[d]}</div>)}
+      {days.map((d) => {
+        const { holidays, rest } = dayItems(items, d);
+        const shown = rest.slice(0, 4);
+        const wd = weekdayOf(d);
+        return (
+          <div key={d} className={`pl-mday ${d.slice(0, 7) !== month ? 'out' : ''} ${d === today ? 'today' : ''} ${wd === 0 || wd === 6 ? 'we' : ''}`} onClick={() => onPick(d)} role="button" tabIndex={0} onKeyDown={(e) => e.key === 'Enter' && onPick(d)}>
+            <div className="pl-mday-head">
+              <b className={holidays.length ? 'hol' : ''}>{Number(d.slice(8))}</b>
+              {holidays[0] && <span className="pl-mday-hol">{holidays[0].title}</span>}
+            </div>
+            {shown.map((it) => (
+              <div key={it.key} className={`pl-mchip ${it.kind} ${it.done ? 'done' : ''} ${it.projected ? 'projected' : ''}`} style={{ '--c': it.color || 'var(--accent)' }}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (it.kind === 'task') actions.onTask(it.id);
+                  else if (it.kind === 'event') actions.onEvent(it.id, it.date);
+                  else if (it.source === 'waste') actions.onCheck(it);
+                  else onPick(d);
+                }}>
+                {it.source === 'waste' ? <i className="pl-bin sm" style={{ background: it.color }} /> : it.kind === 'task' ? <span className={`pl-mcheck ${it.done ? 'done' : ''}`} /> : <i className="pl-dot" />}
+                <span>{it.time && <b>{it.time} </b>}{it.title}</span>
+              </div>
+            ))}
+            {rest.length > shown.length && <div className="pl-more">+{rest.length - shown.length} weitere</div>}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+// ---------- lists view ----------
+
+const SMART = [
+  ['open', 'Alle offenen', Inbox],
+  ['today', 'Heute & überfällig', CalendarDays],
+  ['planned', 'Geplant', Clock],
+  ['undated', 'Ohne Datum', ListChecks],
+  ['done', 'Erledigt', Check],
+];
+
+function ListsView({ tasks, lists, sel, setSel, actions, reload, onEditList, mobile }) {
+  const today = todayIso();
+  const [showDone, setShowDone] = useState(false);
+  const [dragId, setDragId] = useState(null);
+  const listOf = (id) => lists.find((l) => l.id === id);
+  const top = tasks.filter((t) => !t.parent_id);
+  const subs = (id) => tasks.filter((t) => t.parent_id === id);
+  const isList = typeof sel === 'number' && lists.some((l) => l.id === sel);
+  if (typeof sel === 'number' && !isList) sel = 'open';
+  const filter = {
+    open: (t) => !t.done_at,
+    today: (t) => !t.done_at && t.due_date && t.due_date <= today,
+    planned: (t) => !t.done_at && t.due_date,
+    undated: (t) => !t.done_at && !t.due_date,
+    done: (t) => !!t.done_at,
+  };
+  let shown = top.filter(isList ? (t) => t.list_id === sel && !t.done_at : filter[sel] || filter.open);
+  if (sel === 'planned' || sel === 'today' || sel === 'open') shown = shown.sort((a, b) => (a.due_date ? 0 : 1) - (b.due_date ? 0 : 1) || (a.due_date || '').localeCompare(b.due_date || '') || (a.due_time || '99').localeCompare(b.due_time || '99') || (b.priority || 0) - (a.priority || 0));
+  if (sel === 'done') shown = shown.sort((a, b) => b.done_at - a.done_at);
+  const doneHere = isList ? top.filter((t) => t.list_id === sel && t.done_at) : [];
+  const counts = Object.fromEntries(SMART.map(([k]) => [k, top.filter(filter[k]).length]));
+  const list = isList ? listOf(sel) : null;
+
+  // drag to reorder inside a list
+  const reorder = async (targetId) => {
+    if (!dragId || dragId === targetId) return;
+    const ids = shown.map((t) => t.id).filter((id) => id !== dragId);
+    ids.splice(ids.indexOf(targetId), 0, dragId);
+    setDragId(null);
+    await api.put('/api/planner/tasks-order', { ids }).catch((e) => toast(e.message, true));
+    reload();
+  };
+
+  const row = (t) => {
+    const s = subs(t.id);
+    const overdueDay = t.due_date && t.due_date < today && !t.done_at;
+    return (
+      <div key={t.id} className={`pl-row ${t.done_at ? 'done' : ''} ${dragId === t.id ? 'drag' : ''}`} onClick={() => actions.onTask(t.id)}
+        draggable={isList && !mobile} onDragStart={() => setDragId(t.id)} onDragEnd={() => setDragId(null)}
+        onDragOver={(e) => dragId && e.preventDefault()} onDrop={(e) => { e.preventDefault(); reorder(t.id); }}>
+        <Check0 done={!!t.done_at} priority={t.priority} onClick={() => actions.onToggle({ id: t.id, repeat: !!t.repeat, done: !!t.done_at, due_date: t.due_date, title: t.title })} />
+        <div className="pl-row-text">
+          <div className="pl-row-title">{t.title}</div>
+          <div className="pl-row-meta">
+            {t.due_date && <span className={overdueDay ? 'err' : t.due_date === today ? 'accent' : ''}><CalendarDays size={12} />{relDay(t.due_date)}{t.due_time && ` ${t.due_time}`}</span>}
+            {t.repeat && <span><Repeat size={12} />{repeatLabel(t.repeat)}</span>}
+            {t.remind != null && <span><Bell size={12} />{remindLabel(t.remind)}</span>}
+            {s.length > 0 && <span><ListChecks size={12} />{s.filter((x) => x.done_at).length}/{s.length}</span>}
+            {t.link && <span><Link2 size={12} />{t.link.title || 'verknüpft'}</span>}
+            {!isList && <span><i className="pl-dot" style={{ background: listOf(t.list_id)?.color }} />{listOf(t.list_id)?.name}</span>}
+            {t.notes && <span className="faint pl-row-notes">{t.notes.slice(0, 80)}</span>}
+          </div>
+        </div>
+      </div>
+    );
+  };
+
+  return (
+    <div className="pl-lists">
+      <nav className="pl-lists-nav">
+        {SMART.map(([k, label, Icon]) => (
+          <button key={k} className={sel === k ? 'on' : ''} onClick={() => setSel(k)}><Icon size={16} />{label}{k !== 'done' && <em>{counts[k] || ''}</em>}</button>
+        ))}
+        <h4>Listen</h4>
+        {lists.filter((l) => !l.archived).map((l) => (
+          <button key={l.id} className={sel === l.id ? 'on' : ''} onClick={() => setSel(l.id)}>
+            <i className="pl-dot" style={{ background: l.color || 'var(--muted)' }} />{l.name}<em className={l.overdue ? 'err' : ''}>{l.open || ''}</em>
+          </button>
+        ))}
+        {lists.some((l) => l.archived) && <h4>Archiv</h4>}
+        {lists.filter((l) => l.archived).map((l) => (
+          <button key={l.id} className={sel === l.id ? 'on' : ''} onClick={() => setSel(l.id)}><i className="pl-dot" style={{ background: 'var(--muted)' }} />{l.name}</button>
+        ))}
+        <button className="pl-newlist" onClick={() => onEditList({})}><Plus size={15} />Neue Liste</button>
+      </nav>
+      <div className="pl-lists-main">
+        <div className="pl-lists-head">
+          <h2>{list ? <><i className="pl-dot lg" style={{ background: list.color }} />{list.name}</> : SMART.find(([k]) => k === sel)?.[1]}</h2>
+          {list && <button className="btn sm icon ghost" onClick={() => onEditList(list)} aria-label="Liste bearbeiten" title="Liste bearbeiten"><Pencil size={15} /></button>}
+          <div className="spacer" />
+          {sel === 'done' && counts.done > 0 && (
+            <button className="btn sm ghost" onClick={async () => { if (!window.confirm('Alle erledigten Aufgaben endgültig löschen?')) return; await api.post('/api/planner/tasks/clear-done', {}); reload(); }}><Eraser size={14} /> Erledigte löschen</button>
+          )}
+        </div>
+        {sel !== 'done' && (
+          <QuickAdd lists={lists} onCreated={reload} defaults={{ listId: isList ? sel : undefined, date: sel === 'today' ? today : undefined }}
+            placeholder={isList ? `Aufgabe in „${list?.name}“ – Datum, #liste, !! gehen auch` : 'Neue Aufgabe'} />
+        )}
+        <div className="card pl-rows">
+          {shown.map(row)}
+          {!shown.length && <div className="empty">{sel === 'done' ? 'In den letzten 30 Tagen nichts erledigt.' : 'Nichts offen. 🎉'}</div>}
+        </div>
+        {isList && doneHere.length > 0 && (
+          <>
+            <button className="btn sm ghost pl-done-toggle" onClick={() => setShowDone((x) => !x)}>
+              <ChevronRight size={14} style={{ transform: showDone ? 'rotate(90deg)' : 'none' }} /> Erledigt ({doneHere.length})
+            </button>
+            {showDone && (
+              <>
+                <div className="card pl-rows">{doneHere.map(row)}</div>
+                <button className="btn sm ghost" onClick={async () => { await api.post('/api/planner/tasks/clear-done', { list_id: sel }); reload(); }}><Eraser size={14} /> Erledigte dieser Liste löschen</button>
+              </>
+            )}
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// ---------- page ----------
+
+export default function Planner() {
+  const { tab: rawTab } = useParams();
+  const tab = rawTab === 'month' ? 'month' : rawTab === 'tasks' ? 'tasks' : 'week';
+  const [params, setParams] = useSearchParams();
+  const navigate = useNavigate();
+  const mobile = useMobile();
+  const anchor = /^\d{4}-\d{2}-\d{2}$/.test(params.get('date') || '') ? params.get('date') : todayIso();
+  const [lists, setLists] = useState([]);
+  const [tasks, setTasks] = useState([]);
+  const [items, setItems] = useState([]);
+  const [overdue, setOverdue] = useState([]);
+  const [loaded, setLoaded] = useState(false);
+  const [sel, setSel] = useState(() => { try { const v = localStorage.getItem('pl-list'); return v && /^\d+$/.test(v) ? Number(v) : v || 'open'; } catch { return 'open'; } });
+  const [listEdit, setListEdit] = useState(null);
+  const [newEvent, setNewEvent] = useState(null);
+  const quickRef = useRef();
+  const taskId = Number(params.get('task')) || null;
+  const eventId = Number(params.get('event')) || null;
+
+  const range = useMemo(() => {
+    if (tab === 'month') {
+      const first = monthStart(anchor);
+      return [weekStart(first), addDays(weekStart(first), 41)];
+    }
+    const s = weekStart(anchor);
+    return [s, addDays(s, 6)];
+  }, [tab, anchor]);
+
+  const reload = useCallback(async () => {
+    try {
+      const [l, t, a, o] = await Promise.all([
+        api.get('/api/planner/lists'), api.get('/api/planner/tasks'), api.get(`/api/planner/agenda?from=${range[0]}&to=${range[1]}`), api.get('/api/planner/overview?days=1'),
+      ]);
+      setLists(l); setTasks(t); setItems(a); setOverdue(o.overdue); setLoaded(true);
+    } catch (e) { toast(e.message, true); }
+  }, [range]);
+  useEffect(() => { reload(); }, [reload]);
+  // refresh when coming back to the tab (e.g. after ticking something off on the phone)
+  useEffect(() => {
+    const on = () => document.visibilityState === 'visible' && reload();
+    document.addEventListener('visibilitychange', on);
+    return () => document.removeEventListener('visibilitychange', on);
+  }, [reload]);
+  useEffect(() => { try { localStorage.setItem('pl-list', String(sel)); } catch {} }, [sel]);
+  useEffect(() => {
+    if (params.get('add') === '1') {
+      quickRef.current?.focus();
+      setParams((p) => { p.delete('add'); return p; }, { replace: true });
+    }
+  }, [params, setParams, loaded]);
+  useEffect(() => {
+    const onKey = (e) => {
+      if (e.key === 'n' && !e.ctrlKey && !e.metaKey && !e.altKey && !/input|textarea|select/i.test(e.target.tagName) && !e.target.isContentEditable) {
+        e.preventDefault(); quickRef.current?.focus();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
+  const setParam = (k, v) => setParams((p) => { if (v == null) p.delete(k); else p.set(k, v); return p; });
+  const go = (t, date) => navigate(`/planner${t === 'week' ? '' : `/${t}`}${date && date !== todayIso() ? `?date=${date}` : ''}`);
+  const step = (n) => go(tab, tab === 'month' ? addMonthsIso(anchor, n) : addDays(weekStart(anchor), 7 * n));
+
+  const actions = useMemo(() => ({
+    onTask: (id) => setParam('task', id),
+    onEvent: (id, date) => setParams((p) => { p.set('event', id); p.set('edate', date); return p; }),
+    onToggle: async (it) => {
+      try {
+        const res = await api.post(`/api/planner/tasks/${it.id}/done`, { done: !it.done });
+        if (!it.done && it.repeat && res.due_date) {
+          toast(`„${it.title}“ erledigt – wieder fällig ${relDay(res.due_date)}`);
+        }
+        reload();
+      } catch (e) { toast(e.message, true); }
+    },
+    onCheck: async (it) => {
+      try { await api.post('/api/planner/check', { key: `waste:${it.date}`, done: !it.done }); reload(); } catch (e) { toast(e.message, true); }
+    },
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }), [reload]);
+
+  const s = weekStart(anchor);
+  const title = tab === 'tasks' ? 'Aufgaben'
+    : tab === 'month' ? parseIso(anchor).toLocaleDateString('de-DE', { month: 'long', year: 'numeric' })
+      : `KW ${isoWeek(s)} · ${s.slice(5, 7) === addDays(s, 6).slice(5, 7) ? `${Number(s.slice(8))}.` : fmtDay(s, { day: 'numeric', month: 'long' })}–${fmtDay(addDays(s, 6), { day: 'numeric', month: 'long', year: 'numeric' })}`;
+  const isCurrent = tab === 'month' ? anchor.slice(0, 7) === todayIso().slice(0, 7) : weekStart(anchor) === weekStart(todayIso());
+  const openToday = tasks.filter((t) => !t.parent_id && !t.done_at && t.due_date === todayIso()).length;
+
+  return (
+    <div className="pl">
+      <div className="page-head pl-head">
+        <div>
+          <h1>Planer</h1>
+          <div className="sub">{title}{tab !== 'tasks' && isCurrent && loaded && <> · {openToday} heute offen{overdue.length > 0 && <span className="pl-err"> · {overdue.length} überfällig</span>}</>}</div>
+        </div>
+        <div className="spacer" />
+        <div className="seg pl-tabs">
+          <button className={tab === 'week' ? 'on' : ''} onClick={() => go('week', params.get('date'))}><Columns3 size={15} /> Woche</button>
+          <button className={tab === 'month' ? 'on' : ''} onClick={() => go('month', params.get('date'))}><LayoutGrid size={15} /> Monat</button>
+          <button className={tab === 'tasks' ? 'on' : ''} onClick={() => go('tasks')}><ListChecks size={15} /> Listen</button>
+        </div>
+        {tab !== 'tasks' && (
+          <div className="row pl-nav" style={{ gap: 6 }}>
+            <button className="btn icon" onClick={() => step(-1)} aria-label="Zurück"><ChevronLeft size={18} /></button>
+            <button className="btn" onClick={() => go(tab)} disabled={isCurrent}>Heute</button>
+            <button className="btn icon" onClick={() => step(1)} aria-label="Weiter"><ChevronRight size={18} /></button>
+          </div>
+        )}
+        <button className="btn" onClick={() => setNewEvent({ date: tab === 'week' && !isCurrent ? weekStart(anchor) : todayIso() })}><CalendarDays size={15} /> Termin</button>
+        <Link to="/settings/planner" className="btn icon ghost pl-gear" title="Planer-Einstellungen" aria-label="Planer-Einstellungen"><Settings size={18} /></Link>
+      </div>
+
+      {tab !== 'tasks' && <QuickAdd lists={lists} onCreated={reload} inputRef={quickRef} placeholder={mobile ? 'Neu: „Arzt Di 9 Uhr“, „Müll jeden Do“ …' : undefined} />}
+
+      {!loaded ? <div className="center-screen"><div className="spinner" /></div> : tab === 'week' ? (
+        <WeekBoard anchor={anchor} items={items} tasks={tasks} lists={lists} overdue={overdue} mobile={mobile} actions={actions} reload={reload} />
+      ) : tab === 'month' ? (
+        <MonthGrid anchor={anchor} items={items} actions={actions} onPick={(d) => go('week', d)} />
+      ) : (
+        <ListsView tasks={tasks} lists={lists} sel={sel} setSel={setSel} actions={actions} reload={reload} onEditList={setListEdit} mobile={mobile} />
+      )}
+
+      {taskId && <TaskDrawer key={taskId} id={taskId} lists={lists} onClose={() => setParam('task', null)} onChanged={reload} />}
+      {eventId && <EventModal id={eventId} date={params.get('edate') || params.get('date')} onClose={() => setParams((p) => { p.delete('event'); p.delete('edate'); return p; })} onChanged={reload} />}
+      {newEvent && <EventModal date={newEvent.date} onClose={() => setNewEvent(null)} onChanged={reload} />}
+      {listEdit && <ListModal list={listEdit.id ? listEdit : null} onClose={() => setListEdit(null)} onChanged={reload} />}
+    </div>
+  );
+}

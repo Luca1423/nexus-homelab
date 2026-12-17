@@ -1,0 +1,133 @@
+import { useRef } from 'react';
+import { EditorContent, useEditor } from '@tiptap/react';
+import StarterKit from '@tiptap/starter-kit';
+import Image from '@tiptap/extension-image';
+import Link from '@tiptap/extension-link';
+import Underline from '@tiptap/extension-underline';
+import Placeholder from '@tiptap/extension-placeholder';
+import Table from '@tiptap/extension-table';
+import TableRow from '@tiptap/extension-table-row';
+import TableHeader from '@tiptap/extension-table-header';
+import TableCell from '@tiptap/extension-table-cell';
+import TaskList from '@tiptap/extension-task-list';
+import TaskItem from '@tiptap/extension-task-item';
+import {
+  Bold, Italic, Underline as UnderlineIcon, Strikethrough, Heading1, Heading2, Heading3, List, ListOrdered, ListChecks,
+  Quote, Code, SquareCode, Link as LinkIcon, ImagePlus, Table as TableIcon, Minus, Undo, Redo, Rows3, Columns3, Trash2,
+} from 'lucide-react';
+import { uploadImage } from '../api.js';
+import { toast } from './ui.jsx';
+
+async function insertImages(view, files, pos) {
+  for (const file of files) {
+    try {
+      const src = await uploadImage(file);
+      const node = view.state.schema.nodes.image.create({ src, alt: file.name });
+      const tr = pos === undefined ? view.state.tr.replaceSelectionWith(node) : view.state.tr.insert(pos, node);
+      view.dispatch(tr);
+    } catch (e) {
+      toast(e.message, true);
+    }
+  }
+}
+
+const imageFiles = (list) => [...(list || [])].filter((f) => f.type.startsWith('image/'));
+
+// minimal: a slimmer toolbar for writing prose (no code, tables or H1), used by the diary
+export default function Editor({ content, onChange, placeholder, minimal = false }) {
+  const fileInput = useRef();
+  const editor = useEditor({
+    extensions: [
+      StarterKit,
+      Underline,
+      Image.configure({ inline: false }),
+      Link.configure({ openOnClick: false, autolink: true }),
+      Placeholder.configure({ placeholder: placeholder || 'Hier schreiben… Bilder kannst du einfach hineinziehen oder einfügen.' }),
+      Table.configure({ resizable: true }),
+      TableRow, TableHeader, TableCell,
+      TaskList, TaskItem.configure({ nested: true }),
+    ],
+    content,
+    editorProps: {
+      attributes: { class: 'prose' },
+      handleDrop(view, event, slice, moved) {
+        const files = imageFiles(event.dataTransfer?.files);
+        if (moved || !files.length) return false;
+        event.preventDefault();
+        const pos = view.posAtCoords({ left: event.clientX, top: event.clientY })?.pos;
+        insertImages(view, files, pos);
+        return true;
+      },
+      handlePaste(view, event) {
+        const files = imageFiles(event.clipboardData?.files);
+        if (!files.length) return false;
+        event.preventDefault();
+        insertImages(view, files);
+        return true;
+      },
+    },
+    onUpdate: ({ editor: ed }) => onChange(ed.getHTML()),
+  });
+
+  if (!editor) return null;
+
+  const btn = (title, Icon, action, active) => (
+    <button type="button" title={title} className={active ? 'on' : ''} onMouseDown={(e) => e.preventDefault()} onClick={action}>
+      <Icon size={16} />
+    </button>
+  );
+  const chain = () => editor.chain().focus();
+
+  const setLink = () => {
+    const prev = editor.getAttributes('link').href || '';
+    const url = window.prompt('Link-Adresse (leer = Link entfernen)', prev);
+    if (url === null) return;
+    if (url === '') chain().extendMarkRange('link').unsetLink().run();
+    else chain().extendMarkRange('link').setLink({ href: url }).run();
+  };
+
+  const inTable = editor.isActive('table');
+
+  return (
+    <div>
+      <div className="toolbar">
+        {btn('Fett', Bold, () => chain().toggleBold().run(), editor.isActive('bold'))}
+        {btn('Kursiv', Italic, () => chain().toggleItalic().run(), editor.isActive('italic'))}
+        {btn('Unterstrichen', UnderlineIcon, () => chain().toggleUnderline().run(), editor.isActive('underline'))}
+        {btn('Durchgestrichen', Strikethrough, () => chain().toggleStrike().run(), editor.isActive('strike'))}
+        {!minimal && btn('Inline-Code', Code, () => chain().toggleCode().run(), editor.isActive('code'))}
+        <span className="sep" />
+        {!minimal && btn('Überschrift 1', Heading1, () => chain().toggleHeading({ level: 1 }).run(), editor.isActive('heading', { level: 1 }))}
+        {btn('Überschrift 2', Heading2, () => chain().toggleHeading({ level: 2 }).run(), editor.isActive('heading', { level: 2 }))}
+        {btn('Überschrift 3', Heading3, () => chain().toggleHeading({ level: 3 }).run(), editor.isActive('heading', { level: 3 }))}
+        <span className="sep" />
+        {btn('Aufzählung', List, () => chain().toggleBulletList().run(), editor.isActive('bulletList'))}
+        {btn('Nummerierte Liste', ListOrdered, () => chain().toggleOrderedList().run(), editor.isActive('orderedList'))}
+        {btn('Checkliste', ListChecks, () => chain().toggleTaskList().run(), editor.isActive('taskList'))}
+        {btn('Zitat / Hinweis', Quote, () => chain().toggleBlockquote().run(), editor.isActive('blockquote'))}
+        {!minimal && btn('Code-Block', SquareCode, () => chain().toggleCodeBlock().run(), editor.isActive('codeBlock'))}
+        {btn('Trennlinie', Minus, () => chain().setHorizontalRule().run())}
+        <span className="sep" />
+        {btn('Link', LinkIcon, setLink, editor.isActive('link'))}
+        {btn('Bild einfügen', ImagePlus, () => fileInput.current.click())}
+        {!minimal && btn('Tabelle einfügen', TableIcon, () => chain().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run())}
+        {inTable && (
+          <>
+            {btn('Zeile darunter einfügen', Rows3, () => chain().addRowAfter().run())}
+            {btn('Spalte rechts einfügen', Columns3, () => chain().addColumnAfter().run())}
+            {btn('Zeile löschen', Minus, () => chain().deleteRow().run())}
+            {btn('Tabelle löschen', Trash2, () => chain().deleteTable().run())}
+          </>
+        )}
+        <span className="spacer" />
+        {btn('Rückgängig', Undo, () => chain().undo().run())}
+        {btn('Wiederholen', Redo, () => chain().redo().run())}
+      </div>
+      <input ref={fileInput} type="file" accept="image/*" multiple hidden onChange={(e) => {
+        insertImages(editor.view, imageFiles(e.target.files));
+        e.target.value = '';
+      }} />
+      <EditorContent editor={editor} />
+    </div>
+  );
+}

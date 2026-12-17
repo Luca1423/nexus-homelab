@@ -1,0 +1,8 @@
+**/node_modules
+server/public
+web/dist
+data
+*.md
+.git
+.env
+app

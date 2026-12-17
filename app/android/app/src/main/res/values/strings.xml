@@ -1,0 +1,15 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Nexus</string>
+    <string name="title_activity_main">Nexus</string>
+    <string name="package_name">de.homelab.portal</string>
+    <string name="custom_url_scheme">de.homelab.portal</string>
+    <string name="shortcut_add_short">Buchung</string>
+    <string name="shortcut_add_long">Buchung erfassen</string>
+    <string name="shortcut_finance_short">Finanzen</string>
+    <string name="shortcut_finance_long">Finanzen öffnen</string>
+    <string name="shortcut_scan_short">Brief scannen</string>
+    <string name="shortcut_scan_long">Brief fotografieren</string>
+    <string name="shortcut_travel_short">Reise heute</string>
+    <string name="shortcut_travel_long">Reise: heute</string>
+</resources>

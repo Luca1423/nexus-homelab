@@ -1,0 +1,314 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Nexus</title>
+  <style>
+    :root { --bg: #f1f5f9; --card: #fff; --text: #0f172a; --muted: #64748b; --border: #cbd5e1; --accent: #2563eb; --err-bg: #fef2f2; --err: #b91c1c; }
+    @media (prefers-color-scheme: dark) {
+      :root { --bg: #0b1120; --card: #111827; --text: #e5e7eb; --muted: #94a3b8; --border: #334155; --accent: #3b82f6; --err-bg: #3f1d1d; --err: #fca5a5; }
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 24px 16px;
+      background: var(--bg); color: var(--text); font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+    .card { width: 100%; max-width: 380px; background: var(--card); border: 1px solid var(--border); border-radius: 16px; padding: 28px 22px; }
+    .logo { display: block; width: 56px; height: 56px; margin: 0 auto 12px; }
+    h1 { margin: 0 0 4px; font-size: 22px; text-align: center; }
+    p.sub { margin: 0 0 22px; color: var(--muted); text-align: center; font-size: 14px; }
+    label { display: block; font-size: 14px; font-weight: 600; margin-bottom: 6px; }
+    input { width: 100%; font: inherit; padding: 12px; border-radius: 10px; border: 1px solid var(--border); background: transparent; color: var(--text); }
+    input:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+    button { width: 100%; margin-top: 14px; font: inherit; font-weight: 600; padding: 12px; border-radius: 10px; border: 0; background: var(--accent); color: #fff; }
+    button.secondary { background: transparent; color: var(--text); border: 1px solid var(--border); }
+    .error { background: var(--err-bg); color: var(--err); border-radius: 10px; padding: 10px 12px; font-size: 14px; margin-bottom: 16px; }
+    .hint { color: var(--muted); font-size: 13px; margin: 16px 0 0; }
+    .spinner { width: 36px; height: 36px; margin: 8px auto 16px; border: 4px solid var(--border); border-top-color: var(--accent); border-radius: 50%; animation: spin .8s linear infinite; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .center { text-align: center; }
+    .url { font-family: ui-monospace, monospace; font-size: 14px; color: var(--muted); word-break: break-all; }
+    .lock { display: flex; align-items: center; gap: 12px; margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--border); }
+    .lock div { flex: 1; }
+    .lock strong { display: block; font-size: 15px; }
+    .lock span { color: var(--muted); font-size: 13px; }
+    .switch { position: relative; width: 48px; height: 28px; flex: none; }
+    .switch input { position: absolute; inset: 0; opacity: 0; margin: 0; z-index: 1; }
+    .switch i { position: absolute; inset: 0; border-radius: 14px; background: var(--border); transition: background .15s; }
+    .switch i::after { content: ""; position: absolute; top: 3px; left: 3px; width: 22px; height: 22px; border-radius: 50%; background: #fff; transition: transform .15s; }
+    .switch input:checked + i { background: var(--accent); }
+    .switch input:checked + i::after { transform: translateX(20px); }
+    .switch input:focus-visible + i { outline: 2px solid var(--accent); outline-offset: 2px; }
+    [hidden] { display: none !important; }
+    /* offline travel documents */
+    .off-entry { margin-top: 14px; }
+    body.wide { display: block; padding: 0; }
+    #offline { max-width: 680px; margin: 0 auto; padding: 16px 16px 40px; }
+    .off-top { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; }
+    .off-top button { width: auto; margin: 0; padding: 8px 14px; }
+    .off-top h2 { flex: 1; margin: 0; font-size: 19px; }
+    .off-note { color: var(--muted); font-size: 13px; margin: 0 0 14px; }
+    .off-trip { display: block; width: 100%; text-align: left; margin: 0 0 10px; padding: 14px 16px; border-radius: 14px; border: 1px solid var(--border); background: var(--card); color: var(--text); font-weight: 400; }
+    .off-trip strong { display: block; font-size: 17px; }
+    .off-trip span { color: var(--muted); font-size: 13px; }
+    .off-h { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 22px 0 8px; }
+    .off-card { background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 12px 14px; margin-bottom: 8px; }
+    .off-card .k { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; color: var(--accent); }
+    .off-card .t { font-size: 16px; font-weight: 650; margin: 2px 0; }
+    .off-card .m { color: var(--muted); font-size: 13.5px; }
+    .off-card .ref { display: inline-block; margin-top: 6px; padding: 3px 10px; border-radius: 999px; background: var(--bg); font-family: ui-monospace, monospace; font-size: 15px; user-select: all; -webkit-user-select: all; }
+    .off-file { display: flex; align-items: center; gap: 10px; }
+    .off-file span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .off-file button { width: auto; margin: 0; padding: 8px 14px; }
+    .off-day { margin-bottom: 10px; }
+    .off-day b { display: block; font-size: 14px; margin-bottom: 4px; }
+    .off-day div { font-size: 14px; padding: 3px 0; }
+    .off-day i { font-style: normal; color: var(--muted); display: inline-block; width: 48px; }
+    .off-pack { columns: 2 150px; font-size: 14px; }
+    .off-pack div { break-inside: avoid; padding: 2px 0; }
+    .off-pack .done { color: var(--muted); text-decoration: line-through; }
+    .off-pack b { display: block; margin-top: 6px; font-size: 13px; color: var(--muted); }
+    .off-del { margin-top: 26px; }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <svg class="logo" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8" fill="#2563eb"/><g transform="translate(4 4)" fill="#fff"><path d="M6 18V6l12 12V6" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/><circle cx="6" cy="18" r="2.4"/><circle cx="6" cy="6" r="2.4"/><circle cx="18" cy="18" r="2.4"/><circle cx="18" cy="6" r="2.4"/><circle cx="12" cy="12" r="1.6"/></g></svg>
+    <h1>Nexus</h1>
+
+    <section id="connecting" hidden>
+      <div class="spinner"></div>
+      <p class="center">Verbinde mit<br><span class="url" id="connecting-url"></span></p>
+      <button class="secondary" id="cancel">Abbrechen</button>
+      <button class="secondary off-entry" data-offline hidden>Offline-Reiseunterlagen</button>
+    </section>
+
+    <form id="form" hidden>
+      <p class="sub">Adresse deines Nexus-Portals</p>
+      <div class="error" id="error" hidden></div>
+      <label for="server">Server</label>
+      <input id="server" type="text" inputmode="url" autocomplete="url" autocapitalize="off" spellcheck="false" placeholder="http://192.168.1.20" required />
+      <button type="submit">Verbinden</button>
+      <label class="lock" for="lock">
+        <div><strong>App-Sperre</strong><span>Fingerabdruck, Gesicht oder PIN beim Öffnen und nach einer Weile im Hintergrund (Zeit unter Einstellungen › Nexus-App)</span></div>
+        <span class="switch"><input id="lock" type="checkbox" role="switch" /><i></i></span>
+      </label>
+      <p class="hint">Unterwegs zuerst das VPN aktivieren. Die Adresse bleibt gespeichert. Server und App-Sperre kannst du auch im Portal unter Einstellungen › Nexus-App ändern.</p>
+      <button type="button" class="secondary off-entry" data-offline hidden>Offline-Reiseunterlagen</button>
+    </form>
+  </main>
+
+  <div id="offline" hidden></div>
+
+  <script>
+    const app = window.HomelabApp;
+    const $ = (id) => document.getElementById(id);
+
+    function normalize(value) {
+      let v = value.trim();
+      if (!/^https?:\/\//i.test(v)) v = 'http://' + v;
+      const u = new URL(v);
+      return u.origin + (u.pathname === '/' ? '' : u.pathname.replace(/\/$/, ''));
+    }
+
+    function showForm(error) {
+      $('connecting').hidden = true;
+      $('form').hidden = false;
+      $('server').value = app ? app.getServer() : '';
+      $('lock').checked = app ? app.getLock() : true;
+      $('error').hidden = !error;
+      offlineEntry();
+      $('error').textContent = error ? 'Keine Verbindung zum Server (' + error + '). Bist du im Heimnetz oder ist das VPN aktiv?' : '';
+    }
+
+    function connect(url) {
+      sessionStorage.setItem('launched', '1');
+      $('form').hidden = true;
+      $('connecting').hidden = false;
+      $('connecting-url').textContent = url;
+      app.open(url);
+    }
+
+    $('form').addEventListener('submit', (e) => {
+      e.preventDefault();
+      let url;
+      try { url = normalize($('server').value); } catch {
+        $('error').hidden = false;
+        $('error').textContent = 'Ungültige Adresse.';
+        return;
+      }
+      connect(url);
+    });
+
+    $('lock').addEventListener('change', (e) => app && app.setLock(e.target.checked));
+
+    // ---------- offline travel documents (saved from the Reisen tab, shown without connection) ----------
+    // all text goes in via textContent: the data comes from the portal, never as HTML
+
+    function trips() {
+      try { return app && app.offlineList ? JSON.parse(app.offlineList()) : []; } catch { return []; }
+    }
+
+    function h(tag, cls, text) {
+      const e = document.createElement(tag);
+      if (cls) e.className = cls;
+      if (text != null) e.textContent = text;
+      return e;
+    }
+
+    const day = (iso) => (iso ? new Date(iso + 'T00:00:00Z').toLocaleDateString('de-DE', { timeZone: 'UTC', weekday: 'short', day: 'numeric', month: 'short' }) : '');
+    const range = (t) => [day(t.start_date), day(t.end_date)].filter(Boolean).join(' – ');
+    const KIND = { stay: 'Unterkunft', flight: 'Flug', train: 'Zug', bus: 'Bus', car: 'Mietwagen', ferry: 'Fähre', other: 'Buchung' };
+
+    function offlineEntry() {
+      const n = trips().length;
+      document.querySelectorAll('[data-offline]').forEach((b) => {
+        b.hidden = !n;
+        b.textContent = 'Offline-Reiseunterlagen (' + n + ')';
+      });
+    }
+
+    function closeOffline() {
+      $('offline').hidden = true;
+      document.querySelector('main.card').hidden = false;
+      document.body.classList.remove('wide');
+    }
+
+    function offTop(title, back) {
+      const bar = h('div', 'off-top');
+      const b = h('button', 'secondary', '← Zurück');
+      b.type = 'button';
+      b.addEventListener('click', back);
+      bar.append(b, h('h2', null, title));
+      return bar;
+    }
+
+    function showList() {
+      const list = trips();
+      if (list.length === 1) return showTrip(list[0], true);
+      const root = $('offline');
+      root.replaceChildren(offTop('Offline-Reiseunterlagen', closeOffline), h('p', 'off-note', 'Ohne Verbindung gespeichert. Aktualisieren kannst du sie im Portal unter Reisen › Buchungen.'));
+      list.sort((a, b) => String(a.trip.start_date).localeCompare(String(b.trip.start_date)));
+      for (const t of list) {
+        const b = h('button', 'off-trip');
+        b.type = 'button';
+        b.append(h('strong', null, t.trip.title || 'Reise'), h('span', null, [t.trip.destination, range(t.trip)].filter(Boolean).join(' · ')));
+        b.addEventListener('click', () => showTrip(t, false));
+        root.append(b);
+      }
+      document.querySelector('main.card').hidden = true;
+      root.hidden = false;
+      document.body.classList.add('wide');
+      window.scrollTo(0, 0);
+    }
+
+    function showTrip(entry, only) {
+      const t = entry.trip;
+      const files = (entry.meta.files || []).map((f) => f.name);
+      const root = $('offline');
+      root.replaceChildren(offTop(t.title || 'Reise', only ? closeOffline : showList));
+      const saved = entry.meta.savedAt ? new Date(entry.meta.savedAt).toLocaleString('de-DE', { dateStyle: 'medium', timeStyle: 'short' }) : '';
+      root.append(h('p', 'off-note', [t.destination, range(t), saved && 'Stand ' + saved].filter(Boolean).join(' · ')));
+
+      if (files.length) {
+        root.append(h('div', 'off-h', 'Tickets & Dokumente'));
+        for (const name of files) {
+          const row = h('div', 'off-card off-file');
+          const open = h('button', null, 'Öffnen');
+          open.type = 'button';
+          open.addEventListener('click', () => app.offlineOpen(entry.id, name));
+          row.append(h('span', null, name), open);
+          root.append(row);
+        }
+      }
+
+      const bookings = (t.bookings || []).slice().sort((a, b) => String(a.start_date || '9') + (a.start_time || '') < String(b.start_date || '9') + (b.start_time || '') ? -1 : 1);
+      if (bookings.length) {
+        root.append(h('div', 'off-h', 'Buchungen'));
+        for (const b of bookings) {
+          const c = h('div', 'off-card');
+          const route = [b.from_place, b.to_place].filter(Boolean).join(' → ');
+          c.append(h('div', 'k', (KIND[b.kind] || 'Buchung') + (b.kind !== 'stay' && b.title && b.title !== route ? ' · ' + b.title : '')));
+          c.append(h('div', 't', b.kind === 'stay' ? b.title : route || b.title));
+          const when = b.kind === 'stay'
+            ? ['Check-in ' + day(b.start_date) + (b.start_time ? ' ab ' + b.start_time : ''), b.end_date && 'Check-out ' + day(b.end_date) + (b.end_time ? ' bis ' + b.end_time : '')]
+            : [day(b.start_date) + (b.start_time ? ' ' + b.start_time : ''), (b.end_date || b.end_time) && 'an ' + (b.end_date && b.end_date !== b.start_date ? day(b.end_date) + ' ' : '') + (b.end_time || '')];
+          c.append(h('div', 'm', when.filter(Boolean).join(' · ')));
+          if (b.address) c.append(h('div', 'm', b.address));
+          if (b.notes) c.append(h('div', 'm', b.notes));
+          if (b.booking_ref) c.append(h('span', 'ref', b.booking_ref));
+          if (b.file && files.includes(b.file)) {
+            const open = h('button', 'secondary', 'Ticket öffnen');
+            open.type = 'button';
+            open.style.marginTop = '8px';
+            open.addEventListener('click', () => app.offlineOpen(entry.id, b.file));
+            c.append(open);
+          }
+          root.append(c);
+        }
+      }
+
+      if ((t.days || []).length) {
+        root.append(h('div', 'off-h', 'Tagesplan'));
+        const card = h('div', 'off-card');
+        for (const d of t.days) {
+          const block = h('div', 'off-day');
+          block.append(h('b', null, day(d.date)));
+          for (const it of d.items) {
+            const row = h('div');
+            row.append(h('i', null, it.time || ''), document.createTextNode(it.title + (it.address ? ' – ' + it.address : '')));
+            block.append(row);
+          }
+          card.append(block);
+        }
+        root.append(card);
+      }
+
+      if ((t.packing || []).length) {
+        root.append(h('div', 'off-h', 'Packliste'));
+        const card = h('div', 'off-card off-pack');
+        let cat = null;
+        for (const p of t.packing) {
+          if ((p.category || 'Sonstiges') !== cat) { cat = p.category || 'Sonstiges'; card.append(h('b', null, cat)); }
+          card.append(h('div', p.checked ? 'done' : '', (p.checked ? '✓ ' : '○ ') + p.title));
+        }
+        root.append(card);
+      }
+
+      if (t.notes) {
+        root.append(h('div', 'off-h', 'Notizen'));
+        const n = h('div', 'off-card m', t.notes);
+        n.style.whiteSpace = 'pre-line';
+        root.append(n);
+      }
+
+      const del = h('button', 'secondary off-del', 'Vom Handy entfernen');
+      del.type = 'button';
+      del.addEventListener('click', () => {
+        if (!confirm('Offline-Unterlagen dieser Reise vom Handy löschen?')) return;
+        app.offlineDelete(entry.id);
+        offlineEntry();
+        if (trips().length) showList(); else closeOffline();
+      });
+      root.append(del);
+
+      document.querySelector('main.card').hidden = true;
+      root.hidden = false;
+      document.body.classList.add('wide');
+      window.scrollTo(0, 0);
+    }
+
+    document.querySelectorAll('[data-offline]').forEach((b) => b.addEventListener('click', showList));
+    offlineEntry();
+
+    $('cancel').addEventListener('click', () => { app.cancel(); showForm(); });
+
+    // came back via the back button (page restored from cache): offer the form instead of reconnecting
+    window.addEventListener('pageshow', (e) => { if (e.persisted) showForm(); });
+
+    const error = new URLSearchParams(location.search).get('error');
+    if (!app) showForm('App-Schnittstelle fehlt');
+    else if (app.hasServer() && !error && !sessionStorage.getItem('launched')) connect(app.getServer());
+    else showForm(error);
+  </script>
+</body>
+</html>

@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- long-press on the launcher icon; handled like push links (homelab://open/<portal path>) in MainActivity -->
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="finance_add"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_add"
+        android:shortcutShortLabel="@string/shortcut_add_short"
+        android:shortcutLongLabel="@string/shortcut_add_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="de.homelab.portal"
+            android:targetClass="de.homelab.portal.MainActivity"
+            android:data="homelab://open/finance/transactions?add=1" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="finance"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_finance"
+        android:shortcutShortLabel="@string/shortcut_finance_short"
+        android:shortcutLongLabel="@string/shortcut_finance_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="de.homelab.portal"
+            android:targetClass="de.homelab.portal.MainActivity"
+            android:data="homelab://open/finance" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="letter_scan"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_scan"
+        android:shortcutShortLabel="@string/shortcut_scan_short"
+        android:shortcutLongLabel="@string/shortcut_scan_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="de.homelab.portal"
+            android:targetClass="de.homelab.portal.MainActivity"
+            android:data="homelab://open/docs/briefe?scan=1" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="travel_today"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_travel"
+        android:shortcutShortLabel="@string/shortcut_travel_short"
+        android:shortcutLongLabel="@string/shortcut_travel_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="de.homelab.portal"
+            android:targetClass="de.homelab.portal.MainActivity"
+            android:data="homelab://open/travel/today" />
+    </shortcut>
+</shortcuts>

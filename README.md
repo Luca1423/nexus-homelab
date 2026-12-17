@@ -1,0 +1,121 @@
+# Nexus
+
+Dokumentation, Monitoring und Verwaltung für Homelab und mehr: Proxmox-Monitoring mit VM-Steuerung, Dienste mit Uptime-Checks und Einbettung, visueller Serverschrank, Dokumentation mit PDF-Export, Netzwerk/IP-Doku, Inventar, Dateiablage und E-Mail-Benachrichtigungen.
+
+> **Gut zu wissen**
+> - Die Oberfläche gibt es bisher nur auf Deutsch, Feiertage und Müllabfuhr nur für Deutschland.
+> - Es gibt ein einziges Konto, keine getrennten Benutzer.
+> - Nexus ist für das Heimnetz gedacht. Gib es nicht direkt ins Internet frei, sondern nutze unterwegs ein VPN.
+> - Zugangsdaten zu deinen Diensten liegen unverschlüsselt in `data/homelab.db`. Schütze den Ordner `data/` und deine Backups entsprechend.
+
+## Installation
+
+Voraussetzung ist ein Linux-Server oder eine VM. Auf Debian und Ubuntu installiert das Skript Docker gleich mit:
+
+```bash
+git clone https://github.com/Luca1423/nexus-homelab.git
+cd nexus-homelab
+sudo bash install.sh
+```
+
+Wenn Docker schon läuft, geht es im geklonten Ordner auch von Hand:
+
+```bash
+cp .env.example .env        # Port, Zeitzone, Benutzer anpassen
+mkdir -p data/caddy         # vorher anlegen, sonst gehört der Ordner root
+docker compose up -d --build
+```
+
+Danach im Browser `http://<IP-des-Servers>` öffnen und **gleich** das Admin-Konto anlegen: Bis dahin kann das jeder im Netz tun. Adressen und Schlüssel deiner Dienste trägst du unter *Einstellungen* ein. Alles ist optional.
+
+## Bedienung
+
+| Aufgabe | Befehl (im Projektordner) |
+|---|---|
+| Status / Logs | `docker compose ps` · `docker compose logs -f` |
+| Neu starten | `docker compose restart` |
+| Aktualisieren | `git pull && docker compose up -d --build` |
+| Stoppen | `docker compose down` |
+
+## Einstellungen in `.env`
+
+| Name | Standard | Wofür |
+|---|---|---|
+| `NEXUS_PORT` | `80` | Port, unter dem Nexus erreichbar ist |
+| `TZ` | `Europe/Berlin` | Zeitzone |
+| `PUID` / `PGID` | `1000` | Besitzer des Ordners `data/` |
+| `TRUSTED_PROXIES` | – | Adresse deines eigenen Reverse-Proxys |
+| `NEXUS_SUBNET` | `172.29.71.0/24` | internes Docker-Netz |
+
+## HTTPS
+
+Nexus selbst spricht nur HTTP. Für HTTPS stellst du einen Reverse-Proxy davor (Zoraxy, Nginx Proxy Manager, Traefik, Caddy …), leitest ihn auf `http://<IP-des-Servers>` weiter und trägst seine Adresse als `TRUSTED_PROXIES` in `.env` ein, zum Beispiel `192.168.1.5/32`. Nur dann sieht Nexus die echten Client-Adressen, die es für die Anmeldesperre braucht. WebSockets müssen erlaubt sein.
+
+## Daten & Backup
+
+Alles liegt im Ordner `data/`:
+
+- `homelab.db`: Datenbank mit Dokumenten, Rack, Inventar, Netzwerk, Diensten und Einstellungen
+- `files/`: hochgeladene Dateien
+- `images/`: Bilder in Dokumenten
+- `imdb.db`: IMDb-Bewertungen für *Filme & Serien*. Wird täglich neu geladen und muss nicht gesichert werden
+- `media-cache/`: zwischengespeicherte Poster (höchstens etwa 400 MB). Kann gelöscht werden
+
+Für ein Backup reicht es, den Ordner `data/` zu kopieren. Die Datenbank allein gibt es auch unter *Einstellungen → Backup*.
+
+## Proxmox-API-Token
+
+1. **Rolle anlegen:** Unter *Datacenter → Permissions → Roles → Create* die Rolle `HomelabDash` mit diesen Rechten anlegen: `Sys.Audit`, `VM.Audit`, `VM.PowerMgmt`, `Datastore.Audit`
+2. **Benutzer anlegen:** Unter *Datacenter → Permissions → Users → Add* den Benutzer `homelab` mit Realm *Proxmox VE authentication server* anlegen
+3. **Rechte vergeben:** Unter *Datacenter → Permissions → Add → User Permission* Folgendes eintragen: Path `/`, User `homelab@pve`, Role `HomelabDash`, *Propagate* angehakt
+4. **Token erstellen:** Unter *Datacenter → Permissions → API Tokens → Add* den User `homelab@pve` wählen und als Token ID `dashboard` eingeben. **Privilege Separation abwählen.**
+5. **Eintragen:** Token-ID `homelab@pve!dashboard` und das Secret im Portal unter *Einstellungen → Proxmox* eintragen
+
+**Optionale Rechte** schalten weitere Funktionen frei. Du ergänzt sie in der Rolle `HomelabDash`:
+
+| Recht | Wofür |
+|---|---|
+| `VM.Console` | Konsole von VMs und Containern im Portal |
+| `VM.GuestAgent.Audit` | IP-Adressen von VMs über den qemu-guest-agent (Container brauchen das nicht) |
+| `Sys.Modify` | Liste der verfügbaren Proxmox-Updates. Erlaubt dem Token auch Änderungen am Node |
+| `SDN.Audit` | Details zu Bridges unter *Proxmox → Netzwerk*. Pfad `/sdn/zones/localnetwork`, sonst wie oben |
+
+## Filme & Serien (TMDB)
+
+Suche, Poster und Episodenlisten kommen von TMDB, die Bewertungen aus den IMDb-Datensätzen.
+
+1. Kostenloses Konto auf [themoviedb.org](https://www.themoviedb.org) anlegen
+2. Unter *Einstellungen → API* einen API-Zugang beantragen (Zweck: privat)
+3. Den **API-Lesezugriffs-Token** (beginnt mit `eyJ…`) im Portal unter *Einstellungen → Filme & Serien* eintragen
+
+Die IMDb-Bewertungen (etwa 8 MB) lädt das Portal ohne Schlüssel einmal am Tag. Sie sind nur für private Nutzung freigegeben.
+
+Unter *Einstellungen → Filme & Serien* wählst du deine Streamingdienste aus (Daten von JustWatch über TMDB). Meldungen zu neuen Folgen schaltest du unter *Einstellungen → Meldungen* ein oder aus.
+
+## Home Assistant einbetten
+
+Ergänze in der `configuration.yaml` von Home Assistant diese Zeilen und starte Home Assistant danach neu:
+
+```yaml
+http:
+  use_x_frame_options: false
+```
+
+## Entwicklung
+
+```bash
+cd server && npm install && DATA_DIR=../data node src/index.js   # API auf :3000
+cd web && npm install && npm run dev                              # Frontend auf :5173 mit Proxy
+```
+
+## Android-App
+
+Die App in `app/` ist eine Hülle um die Weboberfläche. `app/build.sh` baut sie komplett in Docker nach `app/dist/homelab.apk` und legt beim ersten Mal einen eigenen Signierschlüssel in `app/keystore/` an. Sichere ihn: Updates brauchen denselben Schlüssel. Beim ersten Start fragt die App nach der Adresse deines Portals.
+
+## Lizenz
+
+Nexus steht unter der [GNU Affero General Public License v3.0](LICENSE) (nur Version 3). Du darfst es nutzen, ändern und weitergeben. Wer eine geänderte Version weitergibt oder anderen über ein Netzwerk anbietet, muss deren Quellcode unter derselben Lizenz offenlegen. Den Link dazu in der Oberfläche änderst du in `web/src/source.js`.
+
+Copyright (C) 2026 Majesto (Luca1423)
+
+Dieses Projekt nutzt die TMDB-API, ist aber nicht von TMDB unterstützt oder zertifiziert. Für Daten und Inhalte angebundener Dienste gelten deren eigene Bedingungen.

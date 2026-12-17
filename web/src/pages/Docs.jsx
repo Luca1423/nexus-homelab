@@ -1,0 +1,361 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Link, useNavigate, useParams } from 'react-router-dom';
+import {
+  Plus, Search, FileDown, Trash2, Folder, FolderOpen, FileText, Files, ChevronRight, Clock, Type, Server, BookOpen, Network,
+  AlertOctagon, ListTree, Home, X,
+} from 'lucide-react';
+import { api } from '../api.js';
+import Editor from '../components/Editor.jsx';
+import { toast } from '../components/ui.jsx';
+import { relative, dateTime } from '../format.js';
+import Related from '../components/Related.jsx';
+import DocsTabs from '../components/DocsTabs.jsx';
+
+const pref = {
+  get: (k, d) => { try { return JSON.parse(localStorage.getItem(`docs.${k}`)) ?? d; } catch { return d; } },
+  set: (k, v) => { try { localStorage.setItem(`docs.${k}`, JSON.stringify(v)); } catch {} },
+};
+
+const today = () => new Date().toLocaleDateString('de-DE');
+const TEMPLATES = [
+  {
+    key: 'server', icon: Server, tone: 'blue', title: 'Server-Steckbrief', folder: 'Server', desc: 'Hardware, Netzwerk, Dienste und Zugang eines Hosts',
+    content: () => `<h2>Überblick</h2><table><tbody><tr><th><p>Hostname</p></th><td><p></p></td></tr><tr><th><p>Rolle</p></th><td><p></p></td></tr><tr><th><p>Standort</p></th><td><p></p></td></tr><tr><th><p>Betriebssystem</p></th><td><p></p></td></tr></tbody></table><h2>Hardware</h2><ul><li><p>CPU: </p></li><li><p>RAM: </p></li><li><p>Datenträger: </p></li></ul><h2>Netzwerk</h2><table><tbody><tr><th><p>IP-Adresse</p></th><td><p></p></td></tr><tr><th><p>VLAN</p></th><td><p></p></td></tr><tr><th><p>Switch-Port</p></th><td><p></p></td></tr></tbody></table><h2>Dienste</h2><ul><li><p></p></li></ul><h2>Zugang</h2><p>Wo liegen Zugangsdaten und SSH-Schlüssel?</p><h2>Backup</h2><p>Was wird wohin und wie oft gesichert?</p><p><em>Angelegt am ${today()}</em></p>`,
+  },
+  {
+    key: 'howto', icon: BookOpen, tone: 'green', title: 'Anleitung', folder: 'Anleitungen', desc: 'Schritt für Schritt mit Voraussetzungen und Prüfung',
+    content: () => `<h2>Ziel</h2><p>Was soll am Ende funktionieren?</p><h2>Voraussetzungen</h2><ul data-type="taskList"><li data-type="taskItem" data-checked="false"><p></p></li></ul><h2>Schritte</h2><ol><li><p></p></li><li><p></p></li><li><p></p></li></ol><h2>Prüfen</h2><pre><code></code></pre><h2>Quellen</h2><ul><li><p></p></li></ul>`,
+  },
+  {
+    key: 'network', icon: Network, tone: 'teal', title: 'Netzwerk-Notiz', folder: 'Netzwerk', desc: 'VLANs, Subnetze, Firewall-Regeln und Portbelegung',
+    content: () => `<h2>VLANs</h2><table><tbody><tr><th><p>ID</p></th><th><p>Name</p></th><th><p>Subnetz</p></th><th><p>Zweck</p></th></tr><tr><td><p></p></td><td><p></p></td><td><p></p></td><td><p></p></td></tr></tbody></table><h2>Firewall-Regeln</h2><table><tbody><tr><th><p>Von</p></th><th><p>Nach</p></th><th><p>Port</p></th><th><p>Aktion</p></th></tr><tr><td><p></p></td><td><p></p></td><td><p></p></td><td><p></p></td></tr></tbody></table><h2>Notizen</h2><p></p>`,
+  },
+  {
+    key: 'incident', icon: AlertOctagon, tone: 'red', title: 'Störung', folder: 'Störungen', desc: 'Was ist passiert, Ursache, Lösung und Vorbeugung',
+    content: () => `<p><strong>Datum:</strong> ${today()}</p><h2>Was ist passiert?</h2><p></p><h2>Auswirkung</h2><p>Welche Dienste waren betroffen und wie lange?</p><h2>Ursache</h2><p></p><h2>Lösung</h2><ol><li><p></p></li></ol><h2>Vorbeugung</h2><ul data-type="taskList"><li data-type="taskItem" data-checked="false"><p></p></li></ul>`,
+  },
+];
+
+const wordsText = (n) => `${n.toLocaleString('de-DE')} ${n === 1 ? 'Wort' : 'Wörter'}`;
+const readMin = (n) => Math.max(1, Math.round(n / 200));
+
+// headings in the editor's HTML for the table of contents
+function headingsOf(html) {
+  const out = [];
+  const re = /<h([1-3])[^>]*>([\s\S]*?)<\/h\1>/gi;
+  let m;
+  while ((m = re.exec(html || ''))) {
+    const text = m[2].replace(/<[^>]+>/g, '').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').trim();
+    if (text) out.push({ level: Number(m[1]), text, index: out.length });
+  }
+  return out;
+}
+const countWords = (html) => {
+  const t = String(html || '').replace(/<[^>]+>/g, ' ').replace(/&nbsp;/g, ' ').trim();
+  return t ? t.split(/\s+/).length : 0;
+};
+
+function DocEditor({ id, folders, onSaved, onDeleted }) {
+  const [doc, setDoc] = useState(null);
+  const [state, setState] = useState('saved');
+  const [exporting, setExporting] = useState(false);
+  const pending = useRef({});
+  const timer = useRef();
+  const body = useRef();
+
+  useEffect(() => {
+    setDoc(null);
+    api.get(`/api/docs/${id}`).then(setDoc).catch((e) => toast(e.message, true));
+  }, [id]);
+
+  const flush = async () => {
+    clearTimeout(timer.current);
+    const changes = pending.current;
+    if (!Object.keys(changes).length) return;
+    pending.current = {};
+    setState('saving');
+    try {
+      const saved = await api.put(`/api/docs/${id}`, changes);
+      setState(Object.keys(pending.current).length ? 'dirty' : 'saved');
+      onSaved(saved);
+    } catch (e) {
+      pending.current = { ...changes, ...pending.current };
+      setState('error');
+      toast(`Speichern fehlgeschlagen: ${e.message}`, true);
+    }
+  };
+
+  // save pending edits when switching documents or leaving the page
+  useEffect(() => () => { flush(); }, [id]);
+  useEffect(() => {
+    const warn = (e) => { if (Object.keys(pending.current).length) { e.preventDefault(); e.returnValue = ''; } };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, []);
+
+  const change = (patch) => {
+    pending.current = { ...pending.current, ...patch };
+    setDoc((d) => ({ ...d, ...patch }));
+    setState('dirty');
+    clearTimeout(timer.current);
+    timer.current = setTimeout(flush, 1200);
+  };
+
+  const exportPdf = async () => {
+    await flush();
+    setExporting(true);
+    try {
+      await (await import('../pdf.js')).exportDocsPdf([{ ...doc, updated_at: Date.now() }]);
+    } catch (e) {
+      toast(`PDF-Export fehlgeschlagen: ${e.message}`, true);
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const remove = async () => {
+    if (!window.confirm(`Dokument "${doc.title}" löschen?`)) return;
+    pending.current = {};
+    await api.del(`/api/docs/${id}`);
+    onDeleted();
+  };
+
+  const toc = useMemo(() => headingsOf(doc?.content), [doc?.content]);
+  const words = useMemo(() => countWords(doc?.content), [doc?.content]);
+  const jump = (h) => {
+    const el = body.current?.querySelectorAll('.ProseMirror h1, .ProseMirror h2, .ProseMirror h3')[h.index];
+    el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+
+  if (!doc) return <div className="card empty"><div className="spinner" style={{ margin: '0 auto' }} /></div>;
+
+  const status = state === 'saving' ? ['', 'Speichert…'] : state === 'dirty' ? ['warn', 'Ungespeichert'] : state === 'error' ? ['err', 'Fehler beim Speichern'] : ['ok', `Gespeichert ${relative(doc.updated_at)}`];
+
+  return (
+    <div className={`doc-main ${toc.length > 1 ? 'with-toc' : ''}`}>
+      <div className="stack" style={{ minWidth: 0 }}>
+        <div className="doc-crumbs">
+          <Link to="/docs"><Home size={13} /> Dokumentation</Link>
+          {doc.folder && <><ChevronRight size={13} /><span>{doc.folder}</span></>}
+        </div>
+        <div className="doc-head">
+          <input className="doc-title-input" value={doc.title} onChange={(e) => change({ title: e.target.value })} placeholder="Titel" />
+          <div className="btn-group" style={{ flexWrap: 'nowrap' }}>
+            <button className="btn" onClick={exportPdf} disabled={exporting}><FileDown size={15} /> {exporting ? 'Erstelle PDF…' : 'PDF'}</button>
+            <button className="btn danger icon" onClick={remove} title="Löschen"><Trash2 size={15} /></button>
+          </div>
+        </div>
+        <div className="doc-meta">
+          <label className="doc-folder-pick" title="Ordner">
+            <Folder size={14} />
+            <input list="doc-folders" value={doc.folder || ''} onChange={(e) => change({ folder: e.target.value })} placeholder="Ohne Ordner" />
+            <datalist id="doc-folders">{folders.map((f) => <option key={f} value={f} />)}</datalist>
+          </label>
+          <span><Type size={13} /> {wordsText(words)} · {readMin(words)} Min. Lesezeit</span>
+          <span title={`Angelegt ${dateTime(doc.created_at)}`}><Clock size={13} /> angelegt {relative(doc.created_at)}</span>
+          <div className="spacer" />
+          <span className={`badge ${status[0]}`}>{status[1]}</span>
+        </div>
+        <div className="card doc-body" ref={body}>
+          <Editor key={id} content={doc.content} onChange={(html) => change({ content: html })} />
+        </div>
+        <Related type="doc" id={id} title="Erwähnt in diesem Dokument" refresh={state === 'saved' ? doc.content : null} />
+      </div>
+      {toc.length > 1 && (
+        <aside className="doc-toc">
+          <div className="doc-toc-head"><ListTree size={14} /> Inhalt</div>
+          {toc.map((h) => (
+            <button key={h.index} className={`lvl-${h.level}`} onClick={() => jump(h)}>{h.text}</button>
+          ))}
+        </aside>
+      )}
+    </div>
+  );
+}
+
+function DocsHome({ docs, onCreate }) {
+  const folders = [...new Set(docs.map((d) => d.folder).filter(Boolean))];
+  const words = docs.reduce((a, d) => a + (d.words || 0), 0);
+  const recent = [...docs].sort((a, b) => b.updated_at - a.updated_at).slice(0, 6);
+  const last = recent[0];
+
+  return (
+    <div className="stack" style={{ gap: 18 }}>
+      <div className="kpis">
+        <div className="card kpi">
+          <div className="kpi-head"><span className="chip-icon blue"><FileText size={16} /></span><span className="kpi-label">Dokumente</span></div>
+          <div className="kpi-value">{docs.length}</div>
+          <div className="kpi-sub">{docs.reduce((a, d) => a + (d.images || 0), 0)} Bilder eingebettet</div>
+        </div>
+        <div className="card kpi">
+          <div className="kpi-head"><span className="chip-icon amber"><Folder size={16} /></span><span className="kpi-label">Ordner</span></div>
+          <div className="kpi-value">{folders.length}</div>
+          <div className="kpi-sub">{docs.filter((d) => !d.folder).length === 1 ? '1 Dokument' : `${docs.filter((d) => !d.folder).length} Dokumente`} ohne Ordner</div>
+        </div>
+        <div className="card kpi">
+          <div className="kpi-head"><span className="chip-icon violet"><Type size={16} /></span><span className="kpi-label">Umfang</span></div>
+          <div className="kpi-value">{words.toLocaleString('de-DE')}</div>
+          <div className="kpi-sub">Wörter · etwa {readMin(words)} Min. Lesezeit</div>
+        </div>
+        <div className="card kpi">
+          <div className="kpi-head"><span className="chip-icon teal"><Clock size={16} /></span><span className="kpi-label">Zuletzt bearbeitet</span></div>
+          <div className="kpi-value">{last ? relative(last.updated_at) : '–'}</div>
+          <div className="kpi-sub">{last ? last.title : 'noch nichts'}</div>
+        </div>
+      </div>
+
+      <section>
+        <h2 className="ph-section">Neu aus Vorlage</h2>
+        <div className="doc-templates">
+          <button className="card doc-template" onClick={() => onCreate()}>
+            <span className="chip-icon plain"><Plus size={16} /></span>
+            <span><strong>Leeres Dokument</strong><small>Ohne Vorgaben anfangen</small></span>
+          </button>
+          {TEMPLATES.map((t) => (
+            <button key={t.key} className="card doc-template" onClick={() => onCreate(t)}>
+              <span className={`chip-icon ${t.tone}`}><t.icon size={16} /></span>
+              <span><strong>{t.title}</strong><small>{t.desc}</small></span>
+            </button>
+          ))}
+        </div>
+      </section>
+
+      {recent.length > 0 && (
+        <section>
+          <h2 className="ph-section">Zuletzt bearbeitet</h2>
+          <div className="doc-cards">
+            {recent.map((d) => (
+              <Link key={d.id} to={`/docs/${d.id}`} className="card doc-card">
+                <div className="doc-card-top">
+                  <FileText size={16} className="faint" />
+                  <strong>{d.title}</strong>
+                </div>
+                <p>{d.excerpt || <span className="faint">Noch leer.</span>}</p>
+                <div className="doc-card-foot">
+                  {d.folder ? <span className="badge"><Folder size={11} /> {d.folder}</span> : <span className="faint">Ohne Ordner</span>}
+                  <div className="spacer" />
+                  <span className="faint">{wordsText(d.words || 0)} · {relative(d.updated_at)}</span>
+                </div>
+              </Link>
+            ))}
+          </div>
+        </section>
+      )}
+    </div>
+  );
+}
+
+export default function Docs() {
+  const { id } = useParams();
+  const navigate = useNavigate();
+  const [docs, setDocs] = useState(null);
+  const [query, setQuery] = useState('');
+  const [results, setResults] = useState(null);
+  const [exportingAll, setExportingAll] = useState(false);
+  const [closed, setClosedState] = useState(() => pref.get('closed', {}));
+  const toggleFolder = (f) => setClosedState((c) => { const n = { ...c, [f]: !c[f] }; pref.set('closed', n); return n; });
+
+  const load = () => api.get('/api/docs').then(setDocs).catch((e) => toast(e.message, true));
+  // back on the overview: refresh previews and word counts of edited docs
+  useEffect(() => { if (!id || !docs) load(); }, [id]);
+
+  useEffect(() => {
+    if (!query.trim()) return setResults(null);
+    const t = setTimeout(() => api.get(`/api/docs?q=${encodeURIComponent(query)}`).then(setResults).catch(() => {}), 250);
+    return () => clearTimeout(t);
+  }, [query]);
+
+  const all = docs || [];
+  const folders = useMemo(() => [...new Set(all.map((d) => d.folder).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'de')), [all]);
+  const list = results || all;
+  const grouped = useMemo(() => {
+    const g = {};
+    for (const d of list) (g[d.folder || ''] ||= []).push(d);
+    return Object.entries(g).sort(([a], [b]) => (a === '' ? 1 : b === '' ? -1 : a.localeCompare(b, 'de')));
+  }, [list]);
+  const current = all.find((d) => String(d.id) === id);
+
+  const create = async (tpl) => {
+    try {
+      const doc = await api.post('/api/docs', tpl
+        ? { title: tpl.title, folder: tpl.folder, content: tpl.content() }
+        : { title: 'Neues Dokument', folder: current?.folder || '' });
+      await load();
+      navigate(`/docs/${doc.id}`);
+    } catch (e) {
+      toast(e.message, true);
+    }
+  };
+
+  const exportAll = async () => {
+    setExportingAll(true);
+    try {
+      const full = await api.get('/api/docs?full=1');
+      if (!full.length) return toast('Keine Dokumente vorhanden', true);
+      await (await import('../pdf.js')).exportDocsPdf(full, `Nexus-Dokumentation ${new Date().toISOString().slice(0, 10)}`);
+    } catch (e) {
+      toast(`PDF-Export fehlgeschlagen: ${e.message}`, true);
+    } finally {
+      setExportingAll(false);
+    }
+  };
+
+  const onSaved = (saved) => setDocs((ds) => ds.map((d) => (d.id === saved.id ? {
+    ...d, title: saved.title, folder: saved.folder, updated_at: saved.updated_at,
+  } : d)));
+
+  return (
+    <>
+      <div className="page-head">
+        <div>
+          <h1>Dokumentation</h1>
+          <div className="sub">Anleitungen, Steckbriefe und Notizen, mit Bildern, Tabellen und Code</div>
+        </div>
+        <div className="spacer" />
+        <DocsTabs />
+        <button className="btn" onClick={exportAll} disabled={exportingAll || !all.length}><Files size={15} /> {exportingAll ? 'Erstelle PDF…' : 'Alle als PDF'}</button>
+        <button className="btn primary" onClick={() => create()}><Plus size={16} /> Dokument</button>
+      </div>
+      <div className="docs-layout">
+        <div className="card doc-list">
+          <div className="doc-search">
+            <div className="search">
+              <Search size={15} />
+              <input placeholder="Volltextsuche…" value={query} onChange={(e) => setQuery(e.target.value)} />
+            </div>
+            {query && <button className="btn sm icon ghost" onClick={() => setQuery('')} aria-label="Suche löschen"><X size={14} /></button>}
+          </div>
+          <Link to="/docs" className={`doc-link doc-home ${!id ? 'active' : ''}`}><Home size={14} /> Übersicht</Link>
+          {results && <div className="doc-hits">{results.length} Treffer für „{query}“</div>}
+          {docs && !list.length && <div className="empty" style={{ padding: 24 }}>{results ? 'Keine Treffer' : 'Noch keine Dokumente'}</div>}
+          {grouped.map(([folder, items]) => {
+            const isOpen = results || !closed[folder];
+            return (
+              <div key={folder || '_'} className="doc-group">
+                <button className="doc-folder" onClick={() => toggleFolder(folder)}>
+                  <ChevronRight size={13} className={`doc-caret ${isOpen ? 'open' : ''}`} />
+                  {isOpen ? <FolderOpen size={14} /> : <Folder size={14} />}
+                  <span>{folder || 'Ohne Ordner'}</span>
+                  <small>{items.length}</small>
+                </button>
+                {isOpen && items.map((d) => (
+                  <Link key={d.id} to={`/docs/${d.id}`} className={`doc-link ${String(d.id) === id ? 'active' : ''}`}>
+                    <span className="doc-link-title">{d.title}</span>
+                    {results && d.excerpt ? <small className="doc-link-snip">{d.excerpt}</small> : <small>{relative(d.updated_at)}</small>}
+                  </Link>
+                ))}
+              </div>
+            );
+          })}
+        </div>
+        <div style={{ minWidth: 0 }}>
+          {id ? (
+            <DocEditor id={id} folders={folders} onSaved={onSaved} onDeleted={() => { load(); navigate('/docs'); }} />
+          ) : docs && (
+            <DocsHome docs={all} onCreate={create} />
+          )}
+        </div>
+      </div>
+    </>
+  );
+}

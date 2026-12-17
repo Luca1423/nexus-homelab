@@ -1,0 +1,191 @@
+import { useEffect, useState } from 'react';
+import { ShieldCheck, MonitorSmartphone, Copy, Download, LogOut, CheckCircle2, XCircle } from 'lucide-react';
+import { api, downloadBlob } from '../api.js';
+import { Field, Modal, toast } from './ui.jsx';
+import { dateTime, relative } from '../format.js';
+
+const REASON = { password: 'falsches Passwort', '2fa': 'falscher Code', setup: 'Konto angelegt' };
+
+function device(ua = '') {
+  const browser = /Edg\//.test(ua) ? 'Edge' : /Firefox\//.test(ua) ? 'Firefox' : /Chrome\//.test(ua) ? 'Chrome' : /Safari\//.test(ua) ? 'Safari' : /curl|wget/i.test(ua) ? 'Skript' : 'Browser';
+  const os = /iPhone|iPad/.test(ua) ? 'iOS' : /Android/.test(ua) ? 'Android' : /Windows/.test(ua) ? 'Windows' : /Mac OS X/.test(ua) ? 'macOS' : /Linux/.test(ua) ? 'Linux' : '';
+  return [browser, os].filter(Boolean).join(' · ');
+}
+
+function RecoveryCodes({ codes }) {
+  const text = codes.join('\n');
+  return (
+    <div className="stack">
+      <div className="info-box" style={{ fontSize: 13.5 }}>
+        Bewahre diese Codes sicher auf, etwa im Passwort-Manager oder ausgedruckt. Jeder Code funktioniert einmal, falls du keinen Zugriff auf die App hast.
+        Sie werden nur jetzt angezeigt.
+      </div>
+      <div className="recovery-codes mono">{codes.map((c) => <span key={c}>{c}</span>)}</div>
+      <div className="row">
+        <button className="btn" onClick={() => navigator.clipboard?.writeText(text).then(() => toast('Codes kopiert'), () => toast('Kopieren nicht möglich', true))}>
+          <Copy size={14} /> Kopieren
+        </button>
+        <button className="btn" onClick={() => downloadBlob(new Blob([`Nexus – Wiederherstellungscodes\n${new Date().toLocaleString('de-DE')}\n\n${text}\n`], { type: 'text/plain' }), 'nexus-wiederherstellungscodes.txt')}>
+          <Download size={14} /> Als Datei
+        </button>
+      </div>
+    </div>
+  );
+}
+
+export function TwoFactorSection({ Section }) {
+  const [info, setInfo] = useState(null);
+  const [step, setStep] = useState(null);
+  const [form, setForm] = useState({ password: '', code: '' });
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const load = () => api.get('/api/auth/security').then(setInfo).catch(() => {});
+  useEffect(() => { load(); }, []);
+  const f = (k, v) => setForm((x) => ({ ...x, [k]: v }));
+  const close = () => { setStep(null); setForm({ password: '', code: '' }); setError(''); load(); };
+
+  const call = async (fn) => {
+    setError('');
+    setBusy(true);
+    try { await fn(); } catch (e) { setError(e.message); } finally { setBusy(false); }
+  };
+  const start = () => call(async () => setStep({ kind: 'setup', ...(await api.post('/api/auth/2fa/setup', { password: form.password })) }));
+  const enable = () => call(async () => setStep({ kind: 'codes', codes: (await api.post('/api/auth/2fa/enable', { code: form.code })).recovery }));
+  const disable = () => call(async () => { await api.post('/api/auth/2fa/disable', form); toast('Zwei-Faktor-Anmeldung ausgeschaltet'); close(); });
+  const regenerate = () => call(async () => setStep({ kind: 'codes', codes: (await api.post('/api/auth/2fa/recovery', { password: form.password })).recovery }));
+
+  return (
+    <Section icon={ShieldCheck} title="Zwei-Faktor-Anmeldung"
+      description="Zusätzlich zum Passwort fragt das Portal nach einem Code aus einer Authenticator-App (z. B. Aegis, Google Authenticator, 1Password, Bitwarden).">
+      {!info ? <div className="spinner" /> : info.twofactor ? (
+        <>
+          <div className="ok-box row" style={{ gap: 8 }}><CheckCircle2 size={16} /> Eingeschaltet · noch {info.recoveryLeft} Wiederherstellungscodes</div>
+          <div className="row wrap">
+            <button className="btn" onClick={() => setStep({ kind: 'regenerate' })}>Neue Wiederherstellungscodes</button>
+            <button className="btn danger" onClick={() => setStep({ kind: 'disable' })}>Ausschalten</button>
+          </div>
+        </>
+      ) : (
+        <>
+          <div className="row" style={{ gap: 8, color: 'var(--warn)', fontWeight: 500 }}><XCircle size={16} /> Ausgeschaltet</div>
+          <div><button className="btn primary" onClick={() => setStep({ kind: 'password' })}>Einrichten</button></div>
+        </>
+      )}
+
+      {step && (
+        <Modal title={step.kind === 'disable' ? 'Zwei-Faktor-Anmeldung ausschalten' : step.kind === 'regenerate' ? 'Neue Wiederherstellungscodes' : 'Zwei-Faktor-Anmeldung einrichten'}
+          onClose={close}
+          footer={step.kind === 'codes' ? <><div className="spacer" /><button className="btn primary" onClick={close}>Fertig, Codes gesichert</button></> : (
+            <>
+              <div className="spacer" />
+              <button className="btn" onClick={close}>Abbrechen</button>
+              {step.kind === 'password' && <button className="btn primary" disabled={busy || !form.password} onClick={start}>Weiter</button>}
+              {step.kind === 'setup' && <button className="btn primary" disabled={busy || form.code.length < 6} onClick={enable}>Einschalten</button>}
+              {step.kind === 'disable' && <button className="btn danger" disabled={busy || !form.password || !form.code} onClick={disable}>Ausschalten</button>}
+              {step.kind === 'regenerate' && <button className="btn primary" disabled={busy || !form.password} onClick={regenerate}>Neue Codes erzeugen</button>}
+            </>
+          )}>
+          <form className="stack" onSubmit={(e) => { e.preventDefault(); ({ password: start, setup: enable, disable, regenerate })[step.kind]?.(); }}>
+            {step.kind === 'password' && (
+              <>
+                <div className="muted">Bestätige zuerst dein Passwort.</div>
+                <Field field={{ key: 'password', label: 'Passwort', type: 'password' }} value={form.password} onChange={f} />
+              </>
+            )}
+            {step.kind === 'setup' && (
+              <>
+                <div className="muted">1. Scanne den QR-Code mit deiner Authenticator-App.</div>
+                <div className="twofa-setup">
+                  <div className="twofa-qr" dangerouslySetInnerHTML={{ __html: step.qr }} />
+                  <div className="stack" style={{ gap: 6, minWidth: 0 }}>
+                    <span className="hint">Oder den Schlüssel von Hand eingeben:</span>
+                    <code className="twofa-secret">{step.secret}</code>
+                    <span className="hint">Typ: zeitbasiert (TOTP), 6 Ziffern, 30 Sekunden</span>
+                  </div>
+                </div>
+                <div className="muted">2. Gib den 6-stelligen Code ein, den die App jetzt anzeigt.</div>
+                <Field field={{ key: 'code', label: 'Code aus der App', placeholder: '123456' }} value={form.code} onChange={f} />
+              </>
+            )}
+            {step.kind === 'disable' && (
+              <>
+                <div className="muted">Danach reicht wieder das Passwort zum Anmelden.</div>
+                <Field field={{ key: 'password', label: 'Passwort', type: 'password' }} value={form.password} onChange={f} />
+                <Field field={{ key: 'code', label: 'Code aus der App oder Wiederherstellungscode' }} value={form.code} onChange={f} />
+              </>
+            )}
+            {step.kind === 'regenerate' && (
+              <>
+                <div className="muted">Die bisherigen Wiederherstellungscodes werden dabei ungültig.</div>
+                <Field field={{ key: 'password', label: 'Passwort', type: 'password' }} value={form.password} onChange={f} />
+              </>
+            )}
+            {step.kind === 'codes' && <RecoveryCodes codes={step.codes} />}
+            <button type="submit" hidden />
+          </form>
+          {error && <div className="error-box" style={{ marginTop: 12 }}>{error}</div>}
+        </Modal>
+      )}
+    </Section>
+  );
+}
+
+export function SessionsSection({ Section }) {
+  const [info, setInfo] = useState(null);
+  const load = () => api.get('/api/auth/security').then(setInfo).catch(() => {});
+  useEffect(() => { load(); }, []);
+
+  const end = async (id) => { await api.del(`/api/auth/sessions/${id}`); load(); };
+  const endOthers = async () => {
+    if (!window.confirm('Alle anderen Geräte abmelden?')) return;
+    const r = await api.del('/api/auth/sessions');
+    toast(`${r.removed} ${r.removed === 1 ? 'Sitzung' : 'Sitzungen'} beendet`);
+    load();
+  };
+
+  return (
+    <Section icon={MonitorSmartphone} title="Sitzungen und Anmeldungen"
+      description={info ? `Nach ${info.lockout.perIp} Fehlversuchen von einer IP-Adresse oder ${info.lockout.perUser} für ein Konto wird die Anmeldung für ${info.lockout.minutes} Minuten gesperrt. Adressen, von denen du dich schon angemeldet hast, sperrt nur der IP-Zähler.` : null}>
+      {!info ? <div className="spinner" /> : (
+        <div className="grid grid-2">
+          <div>
+            <div className="row" style={{ justifyContent: 'space-between', marginBottom: 6 }}>
+              <span className="hint">Angemeldete Geräte</span>
+              {info.sessions.length > 1 && <button className="btn sm" onClick={endOthers}><LogOut size={13} /> Alle anderen abmelden</button>}
+            </div>
+            <div className="dash-list" style={{ padding: 0 }}>
+              {info.sessions.map((s) => (
+                <div key={s.id} className="dash-row">
+                  <MonitorSmartphone size={15} className="faint" />
+                  <span className="dash-row-main">
+                    <strong>{device(s.user_agent)}{s.current && <span className="badge ok" style={{ marginLeft: 8 }}>dieses Gerät</span>}</strong>
+                    <small>{s.ip || 'unbekannte IP'} · aktiv {relative(s.last_seen || s.created_at)} · seit {s.created_at ? dateTime(s.created_at) : 'früher'}</small>
+                  </span>
+                  {!s.current && <button className="btn sm ghost" onClick={() => end(s.id)}>Abmelden</button>}
+                </div>
+              ))}
+            </div>
+          </div>
+          <div>
+            <div className="row" style={{ justifyContent: 'space-between', marginBottom: 6 }}>
+              <span className="hint">Letzte Anmeldeversuche</span>
+              <span className={`badge ${info.failed30 ? 'warn' : ''}`}>{info.failed30} fehlgeschlagen in 30 Tagen</span>
+            </div>
+            <div className="dash-list login-log" style={{ padding: 0 }}>
+              {!info.logins.length && <div className="faint">Noch keine Einträge.</div>}
+              {info.logins.map((l, i) => (
+                <div key={i} className="dash-row">
+                  {l.ok ? <CheckCircle2 size={15} style={{ color: 'var(--ok)' }} /> : <XCircle size={15} style={{ color: 'var(--err)' }} />}
+                  <span className="dash-row-main">
+                    <strong>{l.username || '–'} <span className="faint mono" style={{ fontWeight: 400 }}>{l.ip}</span></strong>
+                    <small>{l.ok ? (l.reason === 'setup' ? 'Konto angelegt' : 'erfolgreich') : REASON[l.reason] || 'fehlgeschlagen'} · {dateTime(l.ts)}</small>
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+    </Section>
+  );
+}

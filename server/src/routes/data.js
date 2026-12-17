@@ -1,0 +1,535 @@
+import express from 'express';
+import { db } from '../db.js';
+import { HttpError, toDb } from '../util.js';
+import { checkService, hourlyBuckets, pingHost } from '../monitor.js';
+import { checkNetDevice, startScan, scanStatus } from '../netmon.js';
+import { maintenanceInfo, normalizeWindows, inMaintenance } from '../maintenance.js';
+import { serviceNodeWindow } from '../pvemaint.js';
+
+export const dataRouter = express.Router();
+
+function pick(body, fields) {
+  const out = {};
+  for (const f of fields) if (body && f in body) out[f] = toDb(body[f]);
+  return out;
+}
+
+function insert(table, values) {
+  const keys = Object.keys(values);
+  if (!keys.length) throw new HttpError(400, 'Keine Daten');
+  const info = db.prepare(`INSERT INTO ${table} (${keys.join(', ')}) VALUES (${keys.map((k) => '@' + k).join(', ')})`).run(values);
+  return db.prepare(`SELECT * FROM ${table} WHERE id = ?`).get(info.lastInsertRowid);
+}
+
+function update(table, id, values) {
+  const keys = Object.keys(values);
+  if (keys.length) {
+    const info = db.prepare(`UPDATE ${table} SET ${keys.map((k) => `${k} = @${k}`).join(', ')} WHERE id = @id`).run({ ...values, id });
+    if (!info.changes) throw new HttpError(404, 'Eintrag nicht gefunden');
+  }
+  return db.prepare(`SELECT * FROM ${table} WHERE id = ?`).get(id);
+}
+
+function crud(path, table, fields, { orderBy = 'id', required = [], beforeUpdate, validate, afterSave } = {}) {
+  const check = (v, partial) => {
+    for (const r of required) if ((!partial || r in v) && (v[r] === null || v[r] === undefined)) throw new HttpError(400, `Feld "${r}" ist erforderlich`);
+  };
+  dataRouter.get(path, (req, res) => res.json(db.prepare(`SELECT * FROM ${table} ORDER BY ${orderBy}`).all()));
+  dataRouter.post(path, (req, res) => {
+    const v = pick(req.body, fields);
+    check(v, false);
+    validate?.(v, null);
+    const row = insert(table, v);
+    afterSave?.(row);
+    res.json(row);
+  });
+  dataRouter.put(`${path}/:id`, (req, res) => {
+    const v = pick(req.body, fields);
+    check(v, true);
+    validate?.(v, Number(req.params.id));
+    if (beforeUpdate) beforeUpdate(v, Number(req.params.id));
+    const row = update(table, Number(req.params.id), v);
+    afterSave?.(row);
+    res.json(row);
+  });
+  dataRouter.delete(`${path}/:id`, (req, res) => {
+    db.prepare(`DELETE FROM ${table} WHERE id = ?`).run(Number(req.params.id));
+    res.json({ ok: true });
+  });
+}
+
+// ---------- Inventory & network ----------
+
+const BOARD_FIELDS = ['category', 'manufacturer', 'model', 'serial', 'location', 'purchase_date', 'price', 'vendor', 'warranty_until', 'notes', 'image'];
+const CUSTOM_TYPES = ['text', 'number', 'date', 'url', 'checkbox', 'textarea'];
+
+function boardRow(b) {
+  const list = (j) => { try { const v = JSON.parse(j || '[]'); return Array.isArray(v) ? v : []; } catch { return []; } };
+  const count = db.prepare('SELECT COUNT(*) AS n, COALESCE(SUM(price), 0) AS value FROM inventory WHERE board_id = ?').get(b.id);
+  return { ...b, categories: list(b.categories), fields: list(b.fields), custom: list(b.custom), count: count.n, value: count.value };
+}
+
+function boardValues(body) {
+  const name = String(body?.name || '').trim();
+  if (!name) throw new HttpError(400, 'Bitte einen Namen angeben');
+  const strings = (v) => (Array.isArray(v) ? [...new Set(v.map((x) => String(x).trim()).filter(Boolean))] : []);
+  const keys = new Set();
+  const custom = (Array.isArray(body.custom) ? body.custom : []).map((f) => {
+    const label = String(f?.label || '').trim();
+    if (!label) throw new HttpError(400, 'Jedes Zusatzfeld braucht eine Bezeichnung');
+    const key = /^c_[a-z0-9]{4,16}$/.test(f.key) ? f.key : `c_${Math.random().toString(36).slice(2, 10)}`;
+    if (keys.has(key)) throw new HttpError(400, 'Doppeltes Zusatzfeld');
+    keys.add(key);
+    return { key, label, type: CUSTOM_TYPES.includes(f.type) ? f.type : 'text' };
+  });
+  return {
+    name,
+    icon: String(body.icon || 'package').slice(0, 40),
+    categories: JSON.stringify(strings(body.categories)),
+    fields: JSON.stringify(strings(body.fields).filter((f) => BOARD_FIELDS.includes(f))),
+    custom: JSON.stringify(custom),
+    sort: Number.isFinite(Number(body.sort)) ? Number(body.sort) : 0,
+  };
+}
+
+dataRouter.get('/inventory-boards', (req, res) => {
+  res.json(db.prepare('SELECT * FROM inventory_boards ORDER BY sort, id').all().map(boardRow));
+});
+dataRouter.post('/inventory-boards', (req, res) => {
+  const v = boardValues(req.body);
+  v.sort = (db.prepare('SELECT MAX(sort) AS m FROM inventory_boards').get().m ?? -1) + 1;
+  res.json(boardRow(insert('inventory_boards', v)));
+});
+dataRouter.put('/inventory-boards/:id', (req, res) => {
+  res.json(boardRow(update('inventory_boards', Number(req.params.id), boardValues(req.body))));
+});
+dataRouter.delete('/inventory-boards/:id', (req, res) => {
+  const id = Number(req.params.id);
+  const { n } = db.prepare('SELECT COUNT(*) AS n FROM inventory WHERE board_id = ?').get(id);
+  if (n) throw new HttpError(409, `Das Board enthält noch ${n} Einträge. Verschiebe oder lösche sie zuerst.`);
+  if (db.prepare('SELECT COUNT(*) AS n FROM inventory_boards').get().n <= 1) throw new HttpError(400, 'Das letzte Board kann nicht gelöscht werden');
+  db.prepare('DELETE FROM inventory_boards WHERE id = ?').run(id);
+  res.json({ ok: true });
+});
+
+crud('/inventory', 'inventory',
+  ['name', 'category', 'manufacturer', 'model', 'serial', 'purchase_date', 'price', 'vendor', 'warranty_until', 'location', 'notes', 'image', 'board_id', 'extra'],
+  {
+    orderBy: 'name COLLATE NOCASE',
+    required: ['name', 'board_id'],
+    validate(v) {
+      if ('board_id' in v && !db.prepare('SELECT id FROM inventory_boards WHERE id = ?').get(v.board_id)) throw new HttpError(400, 'Unbekanntes Board');
+      if (v.extra !== undefined && v.extra !== null) {
+        if (typeof v.extra === 'object') v.extra = JSON.stringify(v.extra);
+        try { JSON.parse(v.extra); } catch { throw new HttpError(400, 'Ungültige Zusatzfelder'); }
+      }
+    },
+    beforeUpdate(v, id) {
+      if ('warranty_until' in v) {
+        const old = db.prepare('SELECT warranty_until FROM inventory WHERE id = ?').get(id);
+        if (old && old.warranty_until !== v.warranty_until) v.warranty_notified = 0;
+      }
+    },
+  });
+
+crud('/subnets', 'subnets', ['name', 'cidr', 'vlan', 'gateway', 'dns', 'dhcp_range', 'notes'],
+  { orderBy: 'vlan, name', required: ['name', 'cidr'] });
+
+// a switch port holds either a rack cable or one network device
+function portBusy(device, port, ignoreNetDevice) {
+  const cable = db.prepare('SELECT id FROM rack_cables WHERE (a_device = @d AND a_port = @p) OR (b_device = @d AND b_port = @p)').get({ d: device, p: port });
+  if (cable) return 'ist schon mit einem Kabel belegt';
+  const other = db.prepare('SELECT hostname FROM net_devices WHERE switch_device = ? AND switch_port = ? AND id != ?').get(device, port, ignoreNetDevice || 0);
+  return other ? `ist schon "${other.hostname}" zugeordnet` : null;
+}
+
+function validateSwitchPort(v, id) {
+  if (!('switch_device' in v) && !('switch_port' in v)) return;
+  const current = id ? db.prepare('SELECT switch_device, switch_port FROM net_devices WHERE id = ?').get(id) || {} : {};
+  const device = 'switch_device' in v ? v.switch_device : current.switch_device;
+  if (device === null || device === undefined) {
+    v.switch_device = null;
+    v.switch_port = null;
+    return;
+  }
+  const dev = db.prepare('SELECT id, name FROM rack_devices WHERE id = ?').get(Number(device));
+  if (!dev) throw new HttpError(404, 'Switch nicht gefunden');
+  const rawPort = 'switch_port' in v ? v.switch_port : current.switch_port;
+  const port = rawPort === null || rawPort === undefined || rawPort === '' ? NaN : Number(rawPort);
+  if (!Number.isInteger(port) || port < 0) throw new HttpError(400, 'Bitte einen Port wählen');
+  const busy = portBusy(dev.id, port, id);
+  if (busy) throw new HttpError(409, `Port ${port + 1} von "${dev.name}" ${busy}`);
+  v.switch_device = dev.id;
+  v.switch_port = port;
+}
+
+const MONITORS = ['none', 'ping', 'snmp'];
+
+function validateNetDevice(v, id) {
+  validateSwitchPort(v, id);
+  if ('monitor' in v) {
+    if (v.monitor !== null && !MONITORS.includes(v.monitor)) throw new HttpError(400, 'Ungültige Überwachungsart');
+    const current = id ? db.prepare('SELECT monitor, ip, snmp_community, snmp_version FROM net_devices WHERE id = ?').get(id) : null;
+    // a new way of monitoring starts from scratch
+    if (!current || current.monitor !== v.monitor || ('ip' in v && v.ip !== current.ip)) {
+      Object.assign(v, { status: 'unknown', latency: null, last_error: null, last_change: null });
+      if (v.monitor !== 'snmp') Object.assign(v, { snmp_info: null, snmp_ports: null });
+    }
+  }
+  if ('snmp_version' in v && v.snmp_version !== null && !['1', '2c'].includes(String(v.snmp_version))) throw new HttpError(400, 'Ungültige SNMP-Version');
+}
+
+crud('/net-devices', 'net_devices', [
+  'hostname', 'ip', 'mac', 'vlan', 'kind', 'ports', 'location', 'notes', 'inventory_id', 'switch_device', 'switch_port',
+  'monitor', 'snmp_community', 'snmp_version', 'notify',
+], {
+  orderBy: 'hostname COLLATE NOCASE',
+  required: ['hostname'],
+  validate: validateNetDevice,
+  // check right away so the status shows up without waiting for the next poll
+  afterSave: (row) => { if (row.monitor === 'ping' || row.monitor === 'snmp') checkNetDevice(row).catch(() => {}); },
+});
+
+dataRouter.post('/net-devices/:id/check', async (req, res, next) => {
+  try {
+    const d = db.prepare('SELECT * FROM net_devices WHERE id = ?').get(Number(req.params.id));
+    if (!d) throw new HttpError(404, 'Gerät nicht gefunden');
+    if (!d.monitor || d.monitor === 'none') throw new HttpError(400, 'Für dieses Gerät ist keine Überwachung eingerichtet');
+    await checkNetDevice(d);
+    res.json(db.prepare('SELECT * FROM net_devices WHERE id = ?').get(d.id));
+  } catch (e) {
+    next(e);
+  }
+});
+
+// ---------- Ping tool ----------
+
+dataRouter.post('/ping', async (req, res, next) => {
+  try {
+    res.json(await pingHost(req.body?.host, req.body?.count));
+  } catch (e) {
+    next(e);
+  }
+});
+
+// ---------- Network scan ----------
+
+dataRouter.post('/scan', (req, res) => {
+  const b = req.body || {};
+  res.json(startScan({ cidr: b.cidr, community: b.community || 'public', version: b.version === '1' ? '1' : '2c', useSnmp: b.snmp !== false }));
+});
+
+dataRouter.get('/scan', (req, res) => res.json(scanStatus()));
+
+// ---------- Services ----------
+
+const SERVICE_FIELDS = ['name', 'url', 'category', 'icon', 'check_type', 'check_target', 'expect_status', 'keyword', 'embed', 'notify', 'paused', 'maintenance', 'sort'];
+
+// a service on a Proxmox node in its maintenance window counts as in maintenance too
+function withNodeMaintenance(s, now) {
+  const info = maintenanceInfo(s, now);
+  if (info.in_maintenance || !s.check_type || s.check_type === 'none') return info;
+  const w = serviceNodeWindow(s, now);
+  return w ? { ...info, in_maintenance: { start: w.start, end: w.end }, maintenance_node: w.node } : info;
+}
+
+dataRouter.get('/services', (req, res) => {
+  const since = Date.now() - 86400000;
+  const uptime = new Map(
+    db.prepare('SELECT service_id, AVG(ok) AS up, COUNT(*) AS n FROM service_checks WHERE ts > ? GROUP BY service_id').all(since)
+      .map((r) => [r.service_id, r.up])
+  );
+  const lastFail = new Map(db.prepare('SELECT service_id, MAX(ts) AS ts FROM service_checks WHERE ok = 0 GROUP BY service_id').all()
+    .map((r) => [r.service_id, r.ts]));
+  const buckets = hourlyBuckets();
+  const rows = db.prepare('SELECT * FROM services ORDER BY sort, name COLLATE NOCASE').all();
+  const now = Date.now();
+  res.json(rows.map((s) => ({
+    ...s, ...withNodeMaintenance(s, now), uptime24: uptime.has(s.id) ? uptime.get(s.id) * 100 : null, last_fail: lastFail.get(s.id) ?? null, buckets: buckets(s.id),
+  })));
+});
+
+// span and bucket width per timeframe of the detail charts
+const STAT_RANGES = { hour: [3600000, 60000], day: [86400000, 900000], week: [7 * 86400000, 7200000], month: [30 * 86400000, 28800000] };
+
+dataRouter.get('/services/:id/stats', (req, res) => {
+  const id = Number(req.params.id);
+  const now = Date.now();
+  const [span, step] = STAT_RANGES[req.query.range] || STAT_RANGES.day;
+  const from = now - span;
+  const series = db.prepare(`SELECT CAST((ts - ?) / ? AS INTEGER) AS b, AVG(ok) AS up, AVG(CASE WHEN ok = 1 THEN latency END) AS latency
+    FROM service_checks WHERE service_id = ? AND ts > ? GROUP BY b ORDER BY b`).all(from, step, id, from)
+    .map((r) => ({ time: Math.round((from + (r.b + 0.5) * step) / 1000), uptime: r.up * 100, latency: r.latency === null ? null : Math.round(r.latency) }));
+
+  const uptimeSince = (ms) => {
+    const r = db.prepare('SELECT AVG(ok) AS up, COUNT(*) AS n FROM service_checks WHERE service_id = ? AND ts > ?').get(id, now - ms);
+    return r.n ? r.up * 100 : null;
+  };
+  const lat = db.prepare('SELECT latency FROM service_checks WHERE service_id = ? AND ts > ? AND ok = 1 AND latency IS NOT NULL ORDER BY latency')
+    .all(id, now - 86400000).map((r) => r.latency);
+
+  // outages are runs of at least two failed checks, like the status logic in the monitor
+  const incidents = [];
+  let run = null;
+  for (const c of db.prepare('SELECT ts, ok FROM service_checks WHERE service_id = ? ORDER BY ts').iterate(id)) {
+    if (!c.ok) {
+      run ||= { start: c.ts, n: 0 };
+      run.n++;
+    } else if (run) {
+      if (run.n >= 2) incidents.push({ start: run.start, end: c.ts });
+      run = null;
+    }
+  }
+  if (run?.n >= 2) incidents.push({ start: run.start, end: null });
+
+  res.json({
+    series,
+    uptime: { d1: uptimeSince(86400000), d7: uptimeSince(7 * 86400000), d30: uptimeSince(30 * 86400000) },
+    latency: lat.length ? {
+      avg: Math.round(lat.reduce((a, b) => a + b, 0) / lat.length),
+      p95: lat[Math.min(lat.length - 1, Math.floor(lat.length * 0.95))],
+      min: lat[0],
+      max: lat[lat.length - 1],
+    } : null,
+    incidents: incidents.reverse().slice(0, 25),
+    incidentCount: incidents.length,
+  });
+});
+
+dataRouter.post('/services/:id/check', async (req, res, next) => {
+  try {
+    const s = db.prepare('SELECT * FROM services WHERE id = ?').get(Number(req.params.id));
+    if (!s) throw new HttpError(404, 'Dienst nicht gefunden');
+    await checkService(s);
+    res.json(db.prepare('SELECT * FROM services WHERE id = ?').get(s.id));
+  } catch (e) {
+    next(e);
+  }
+});
+
+// new order from drag and drop: the list of ids top to bottom
+dataRouter.put('/services/order', (req, res) => {
+  const ids = Array.isArray(req.body?.ids) ? req.body.ids.map(Number).filter(Boolean) : [];
+  const set = db.prepare('UPDATE services SET sort = ? WHERE id = ?');
+  db.transaction(() => ids.forEach((id, i) => set.run(i, id)))();
+  res.json({ ok: true });
+});
+
+crud('/services', 'services', SERVICE_FIELDS, {
+  required: ['name'],
+  validate(v) {
+    if ('maintenance' in v) v.maintenance = normalizeWindows(v.maintenance);
+  },
+  beforeUpdate(v) {
+    if ('check_type' in v || 'check_target' in v || 'url' in v || 'expect_status' in v || 'keyword' in v) v.status = 'unknown';
+    // back from maintenance: start fresh so no stale status triggers an alert
+    if ('paused' in v && !v.paused) v.status = 'unknown';
+    if ('url' in v || 'check_target' in v || 'check_type' in v) v.cert_checked = null;
+  },
+});
+
+// ---------- Docs ----------
+
+// plain text of a doc for previews and word counts
+function docText(html) {
+  return String(html || '').replace(/<(style|script)[^>]*>[\s\S]*?<\/\1>/gi, ' ').replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'")
+    .replace(/\s+/g, ' ').trim();
+}
+
+dataRouter.get('/docs', (req, res) => {
+  const full = req.query.full === '1';
+  const q = String(req.query.q || '').trim();
+  let rows;
+  if (q) {
+    const like = `%${q.replace(/[%_]/g, '')}%`;
+    rows = db.prepare('SELECT * FROM docs WHERE title LIKE ? OR content LIKE ? OR folder LIKE ? ORDER BY folder, title COLLATE NOCASE').all(like, like, like);
+  } else {
+    rows = db.prepare('SELECT * FROM docs ORDER BY folder, title COLLATE NOCASE').all();
+  }
+  if (full) return res.json(rows);
+  res.json(rows.map(({ content, ...d }) => {
+    const text = docText(content);
+    return { ...d, excerpt: text.slice(0, 220), words: text ? text.split(' ').length : 0, images: (String(content).match(/<img\b/gi) || []).length };
+  }));
+});
+
+dataRouter.get('/docs/:id', (req, res) => {
+  const doc = db.prepare('SELECT * FROM docs WHERE id = ?').get(Number(req.params.id));
+  if (!doc) throw new HttpError(404, 'Dokument nicht gefunden');
+  res.json(doc);
+});
+
+dataRouter.post('/docs', (req, res) => {
+  const now = Date.now();
+  res.json(insert('docs', {
+    title: (req.body?.title || 'Neues Dokument').trim(),
+    folder: (req.body?.folder || '').trim(),
+    content: req.body?.content || '',
+    created_at: now,
+    updated_at: now,
+  }));
+});
+
+dataRouter.put('/docs/:id', (req, res) => {
+  const v = {};
+  if (typeof req.body?.title === 'string') v.title = req.body.title.trim() || 'Ohne Titel';
+  if (typeof req.body?.folder === 'string') v.folder = req.body.folder.trim();
+  if (typeof req.body?.content === 'string') v.content = req.body.content;
+  v.updated_at = Date.now();
+  res.json(update('docs', Number(req.params.id), v));
+});
+
+dataRouter.delete('/docs/:id', (req, res) => {
+  db.prepare('DELETE FROM docs WHERE id = ?').run(Number(req.params.id));
+  res.json({ ok: true });
+});
+
+// ---------- Racks ----------
+
+const DEVICE_FIELDS = ['name', 'kind', 'model', 'port_count', 'position', 'height', 'side', 'full_depth', 'color', 'ip', 'ports', 'notes', 'inventory_id'];
+
+function sidesOf(d) {
+  return d.full_depth ? ['front', 'rear'] : [d.side || 'front'];
+}
+
+function validatePlacement(rackId, device, ignoreId) {
+  const rack = db.prepare('SELECT * FROM racks WHERE id = ?').get(rackId);
+  if (!rack) throw new HttpError(404, 'Rack nicht gefunden');
+  const pos = Number(device.position);
+  const h = Number(device.height);
+  if (!Number.isInteger(pos) || !Number.isInteger(h) || h < 1) throw new HttpError(400, 'Ungültige Position oder Höhe');
+  if (pos < 1 || pos + h - 1 > rack.units) throw new HttpError(400, `Gerät passt nicht ins Rack (1–${rack.units} HE)`);
+  const others = db.prepare('SELECT * FROM rack_devices WHERE rack_id = ? AND id != ?').all(rackId, ignoreId || 0);
+  for (const o of others) {
+    const sharesSide = sidesOf(o).some((s) => sidesOf(device).includes(s));
+    const overlaps = pos <= o.position + o.height - 1 && o.position <= pos + h - 1;
+    if (sharesSide && overlaps) throw new HttpError(409, `Platz ist bereits durch "${o.name}" belegt`);
+  }
+}
+
+dataRouter.get('/racks', (req, res) => {
+  const racks = db.prepare('SELECT * FROM racks ORDER BY name COLLATE NOCASE').all();
+  const devices = db.prepare('SELECT * FROM rack_devices ORDER BY position').all();
+  const cables = db.prepare('SELECT * FROM rack_cables ORDER BY id').all();
+  const endpoints = db.prepare('SELECT id, hostname, ip, kind, switch_device, switch_port FROM net_devices WHERE switch_device IS NOT NULL').all();
+  const rackOf = new Map(devices.map((d) => [d.id, d.rack_id]));
+  res.json(racks.map((r) => ({
+    ...r,
+    devices: devices.filter((d) => d.rack_id === r.id),
+    cables: cables.filter((c) => c.rack_id === r.id),
+    endpoints: endpoints.filter((e) => rackOf.get(e.switch_device) === r.id),
+  })));
+});
+
+dataRouter.post('/racks', (req, res) => {
+  const v = pick(req.body, ['name', 'units', 'location', 'notes']);
+  if (!v.name) throw new HttpError(400, 'Name ist erforderlich');
+  v.units = Math.min(Math.max(Number(v.units) || 24, 1), 60);
+  res.json(insert('racks', v));
+});
+
+dataRouter.put('/racks/:id', (req, res) => {
+  const id = Number(req.params.id);
+  const v = pick(req.body, ['name', 'units', 'location', 'notes']);
+  if ('units' in v) {
+    v.units = Math.min(Math.max(Number(v.units) || 24, 1), 60);
+    const top = db.prepare('SELECT MAX(position + height - 1) AS top FROM rack_devices WHERE rack_id = ?').get(id).top || 0;
+    if (top > v.units) throw new HttpError(400, `Es sind Geräte bis HE ${top} eingebaut. Das Rack muss mindestens ${top} HE hoch sein.`);
+  }
+  res.json(update('racks', id, v));
+});
+
+dataRouter.delete('/racks/:id', (req, res) => {
+  db.prepare('DELETE FROM racks WHERE id = ?').run(Number(req.params.id));
+  res.json({ ok: true });
+});
+
+dataRouter.post('/racks/:id/devices', (req, res) => {
+  const rackId = Number(req.params.id);
+  const v = pick(req.body, DEVICE_FIELDS);
+  if (!v.name) throw new HttpError(400, 'Name ist erforderlich');
+  v.height = v.height || 1;
+  validatePlacement(rackId, v);
+  res.json(insert('rack_devices', { ...v, rack_id: rackId }));
+});
+
+dataRouter.put('/rack-devices/:id', (req, res) => {
+  const id = Number(req.params.id);
+  const current = db.prepare('SELECT * FROM rack_devices WHERE id = ?').get(id);
+  if (!current) throw new HttpError(404, 'Gerät nicht gefunden');
+  const v = pick(req.body, DEVICE_FIELDS);
+  validatePlacement(current.rack_id, { ...current, ...v }, id);
+  // the client sends the new port count when model or port_count change; drop cables to ports that no longer exist
+  const portTotal = Number(req.body?.port_total);
+  if (Number.isInteger(portTotal) && portTotal >= 0) {
+    db.prepare('DELETE FROM rack_cables WHERE (a_device = @id AND a_port >= @n) OR (b_device = @id AND b_port >= @n)').run({ id, n: portTotal });
+    db.prepare('UPDATE net_devices SET switch_device = NULL, switch_port = NULL WHERE switch_device = @id AND switch_port >= @n').run({ id, n: portTotal });
+  }
+  res.json(update('rack_devices', id, v));
+});
+
+dataRouter.delete('/rack-devices/:id', (req, res) => {
+  db.prepare('UPDATE net_devices SET switch_device = NULL, switch_port = NULL WHERE switch_device = ?').run(Number(req.params.id));
+  db.prepare('DELETE FROM rack_devices WHERE id = ?').run(Number(req.params.id));
+  res.json({ ok: true });
+});
+
+// ---------- Rack cables ----------
+
+dataRouter.post('/racks/:id/cables', (req, res) => {
+  const rackId = Number(req.params.id);
+  const b = req.body || {};
+  const ends = [[Number(b.a_device), Number(b.a_port)], [Number(b.b_device), Number(b.b_port)]];
+  if (ends.some(([d, p]) => !Number.isInteger(d) || !Number.isInteger(p) || p < 0)) throw new HttpError(400, 'Ungültige Ports');
+  if (ends[0][0] === ends[1][0] && ends[0][1] === ends[1][1]) throw new HttpError(400, 'Ein Port kann nicht mit sich selbst verbunden werden');
+  for (const [d, p] of ends) {
+    const dev = db.prepare('SELECT name FROM rack_devices WHERE id = ? AND rack_id = ?').get(d, rackId);
+    if (!dev) throw new HttpError(404, 'Gerät nicht in diesem Rack');
+    const busy = portBusy(d, p);
+    if (busy) throw new HttpError(409, `Port ${p + 1} von "${dev.name}" ${busy}`);
+  }
+  res.json(insert('rack_cables', {
+    rack_id: rackId, a_device: ends[0][0], a_port: ends[0][1], b_device: ends[1][0], b_port: ends[1][1],
+    color: toDb(b.color), label: toDb(b.label),
+  }));
+});
+
+dataRouter.put('/rack-cables/:id', (req, res) => {
+  res.json(update('rack_cables', Number(req.params.id), pick(req.body, ['color', 'label'])));
+});
+
+dataRouter.delete('/rack-cables/:id', (req, res) => {
+  db.prepare('DELETE FROM rack_cables WHERE id = ?').run(Number(req.params.id));
+  res.json({ ok: true });
+});
+
+// ---------- Alerts & dashboard ----------
+
+dataRouter.get('/alerts', (req, res) => {
+  const limit = Math.min(Number(req.query.limit) || 100, 500);
+  res.json(db.prepare('SELECT * FROM alerts ORDER BY ts DESC LIMIT ?').all(limit));
+});
+
+dataRouter.delete('/alerts', (req, res) => {
+  db.prepare('DELETE FROM alerts').run();
+  res.json({ ok: true });
+});
+
+dataRouter.get('/dashboard', (req, res) => {
+  const soon = new Date(Date.now() + 60 * 86400000).toISOString().slice(0, 10);
+  res.json({
+    services: db.prepare('SELECT id, name, url, icon, status, latency, embed, paused, maintenance, check_type, check_target FROM services ORDER BY sort, name COLLATE NOCASE').all()
+      .map(({ maintenance, check_type, check_target, ...s }) => ({ ...s, in_maintenance: inMaintenance({ maintenance }) || (!!check_type && check_type !== 'none' && !!serviceNodeWindow({ url: s.url, check_target })) })),
+    alerts: db.prepare('SELECT * FROM alerts ORDER BY ts DESC LIMIT 8').all(),
+    warranty: db.prepare("SELECT id, name, warranty_until FROM inventory WHERE warranty_until IS NOT NULL AND warranty_until != '' AND warranty_until <= ? ORDER BY warranty_until LIMIT 8").all(soon),
+    network: db.prepare(`SELECT id, hostname, ip, kind, status, latency, last_change FROM net_devices
+      WHERE monitor IN ('ping', 'snmp') ORDER BY CASE status WHEN 'down' THEN 0 WHEN 'warn' THEN 1 WHEN 'unknown' THEN 2 ELSE 3 END, hostname COLLATE NOCASE`).all(),
+    counts: {
+      docs: db.prepare('SELECT COUNT(*) AS n FROM docs').get().n,
+      inventory: db.prepare('SELECT COUNT(*) AS n FROM inventory').get().n,
+      devices: db.prepare('SELECT COUNT(*) AS n FROM net_devices').get().n,
+      racks: db.prepare('SELECT COUNT(*) AS n FROM racks').get().n,
+    },
+  });
+});

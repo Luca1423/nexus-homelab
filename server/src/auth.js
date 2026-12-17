@@ -1,0 +1,381 @@
+import crypto from 'node:crypto';
+import express from 'express';
+import bcrypt from 'bcryptjs';
+import QRCode from 'qrcode';
+import { db } from './db.js';
+import { HttpError, ah } from './util.js';
+import { alert, alertSettings } from './monitor.js';
+
+const COOKIE = 'hl_session';
+const SESSION_TTL = 30 * 24 * 3600 * 1000;
+
+// lockout: failures within the window, per IP and per account
+const WINDOW = 15 * 60 * 1000;
+const MAX_PER_IP = 5;
+const MAX_PER_USER = 10;
+// compared against when the user doesn't exist, so the response time doesn't reveal valid names
+const DUMMY_HASH = bcrypt.hashSync('homelab-portal-dummy', 12);
+
+// cookies are shared by every port of the host, so a broken one from another app must not break the portal
+function parseCookies(header = '') {
+  const out = {};
+  for (const part of String(header).split(';')) {
+    const i = part.indexOf('=');
+    if (i <= 0) continue;
+    let value = part.slice(i + 1).trim();
+    try { value = decodeURIComponent(value); } catch {}
+    out[part.slice(0, i).trim()] = value;
+  }
+  return out;
+}
+
+const touched = new Map();
+function forgetOldTouches(now) {
+  if (touched.size < 200) return;
+  for (const [token, at] of touched) if (now - at > 5 * 60000) touched.delete(token);
+}
+
+export function sessionUser(req) {
+  const token = parseCookies(req.headers.cookie)[COOKIE];
+  if (!token) return null;
+  const user = db.prepare(
+    'SELECT u.id, u.username, s.rowid AS session FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token = ? AND s.expires > ?'
+  ).get(token, Date.now());
+  if (!user) return null;
+  // "last active" for the session list, written at most once a minute
+  if (Date.now() - (touched.get(token) || 0) > 60000) {
+    forgetOldTouches(Date.now());
+    touched.set(token, Date.now());
+    db.prepare('UPDATE sessions SET last_seen = ? WHERE token = ?').run(Date.now(), token);
+  }
+  return { id: user.id, username: user.username, session: user.session };
+}
+
+function startSession(req, res, userId) {
+  const token = crypto.randomBytes(32).toString('hex');
+  const now = Date.now();
+  db.prepare('INSERT INTO sessions (token, user_id, expires, created_at, last_seen, ip, user_agent) VALUES (?, ?, ?, ?, ?, ?, ?)')
+    .run(token, userId, now + SESSION_TTL, now, now, req.ip, String(req.headers['user-agent'] || '').slice(0, 300));
+  res.cookie(COOKIE, token, { httpOnly: true, sameSite: 'lax', maxAge: SESSION_TTL, path: '/', secure: req.secure });
+}
+
+export function requireAuth(req, res, next) {
+  const user = sessionUser(req);
+  if (!user) return res.status(401).json({ error: 'Nicht angemeldet' });
+  // Custom header blocks cross-site form posts (a plain HTML form cannot set it).
+  if (req.method !== 'GET' && req.headers['x-hl'] !== '1') return res.status(403).json({ error: 'Ungültige Anfrage' });
+  req.user = user;
+  next();
+}
+
+function hasUsers() {
+  return db.prepare('SELECT COUNT(*) AS n FROM users').get().n > 0;
+}
+
+function validateCredentials({ username, password }) {
+  if (!username || typeof username !== 'string' || username.trim().length < 3) {
+    throw new HttpError(400, 'Benutzername muss mindestens 3 Zeichen haben');
+  }
+  if (!password || typeof password !== 'string' || password.length < 8) {
+    throw new HttpError(400, 'Passwort muss mindestens 8 Zeichen haben');
+  }
+}
+
+// ---------- Lockout ----------
+
+function recordAttempt(req, username, ok, reason) {
+  db.prepare('INSERT INTO login_attempts (ts, ip, username, ok, reason) VALUES (?, ?, ?, ?, ?)')
+    .run(Date.now(), req.ip, String(username || '').slice(0, 100), ok ? 1 : 0, reason || null);
+}
+
+// failures since the last success, inside the window
+function failures(column, value) {
+  const since = Date.now() - WINDOW;
+  const lastOk = db.prepare(`SELECT MAX(ts) AS ts FROM login_attempts WHERE ${column} = ? AND ok = 1`).get(value).ts || 0;
+  const r = db.prepare(`SELECT COUNT(*) AS n, MAX(ts) AS last FROM login_attempts WHERE ${column} = ? AND ok = 0 AND ts > ?`)
+    .get(value, Math.max(since, lastOk));
+  return r;
+}
+
+function lockedFor(req, username) {
+  const ip = failures('ip', req.ip);
+  if (ip.n >= MAX_PER_IP) return ip.last + WINDOW - Date.now();
+  // the account lock skips addresses this account already signed in from, so strangers can't lock the owner out
+  const trusted = username && db.prepare('SELECT 1 FROM login_attempts WHERE ip = ? AND username = ? AND ok = 1 AND ts > ? LIMIT 1')
+    .get(req.ip, username, Date.now() - 90 * 86400000);
+  if (username && !trusted) {
+    const user = failures('username', username);
+    if (user.n >= MAX_PER_USER) return user.last + WINDOW - Date.now();
+  }
+  return 0;
+}
+
+function assertNotLocked(req, username) {
+  const ms = lockedFor(req, username);
+  if (ms > 0) {
+    const min = Math.ceil(ms / 60000);
+    const err = new HttpError(429, `Zu viele Fehlversuche. Anmeldung in ${min} ${min === 1 ? 'Minute' : 'Minuten'} wieder möglich.`);
+    err.code = 'locked';
+    throw err;
+  }
+}
+
+function failLogin(req, username, reason) {
+  recordAttempt(req, username, false, reason);
+  // alert once, at the moment the lock kicks in
+  const ip = failures('ip', req.ip).n;
+  const user = username ? failures('username', username).n : 0;
+  if ((ip === MAX_PER_IP || user === MAX_PER_USER) && alertSettings().loginAlerts) {
+    alert('warning', 'Anmeldung', `Anmeldung für "${username || '?'}" nach mehreren Fehlversuchen von ${req.ip} für 15 Minuten gesperrt`);
+  }
+}
+
+function succeedLogin(req, user) {
+  const known = db.prepare('SELECT 1 FROM login_attempts WHERE ip = ? AND username = ? AND ok = 1 LIMIT 1').get(req.ip, user.username);
+  recordAttempt(req, user.username, true, null);
+  if (!known && alertSettings().loginAlerts && db.prepare('SELECT COUNT(*) AS n FROM login_attempts WHERE ok = 1').get().n > 1) {
+    alert('ok', 'Anmeldung', `Neue Anmeldung als "${user.username}" von ${req.ip}`);
+  }
+}
+
+// ---------- TOTP (RFC 6238) ----------
+
+const B32 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+
+function base32Encode(buf) {
+  let bits = 0;
+  let value = 0;
+  let out = '';
+  for (const b of buf) {
+    value = ((value << 8) | b) & 0xffff;
+    bits += 8;
+    while (bits >= 5) {
+      out += B32[(value >>> (bits - 5)) & 31];
+      bits -= 5;
+    }
+  }
+  if (bits > 0) out += B32[(value << (5 - bits)) & 31];
+  return out;
+}
+
+function base32Decode(str) {
+  let bits = 0;
+  let value = 0;
+  const out = [];
+  for (const c of String(str).toUpperCase().replace(/[\s=]/g, '')) {
+    const i = B32.indexOf(c);
+    if (i < 0) continue;
+    value = ((value << 5) | i) & 0xffff;
+    bits += 5;
+    if (bits >= 8) {
+      out.push((value >>> (bits - 8)) & 255);
+      bits -= 8;
+    }
+  }
+  return Buffer.from(out);
+}
+
+function hotp(key, counter) {
+  const msg = Buffer.alloc(8);
+  msg.writeBigUInt64BE(BigInt(counter));
+  const h = crypto.createHmac('sha1', key).update(msg).digest();
+  const o = h[h.length - 1] & 15;
+  return String((h.readUInt32BE(o) & 0x7fffffff) % 1000000).padStart(6, '0');
+}
+
+// the matching 30-second step, or null; one step of clock drift either way, and no step twice
+function totpStep(secret, code, lastStep = 0) {
+  const c = String(code || '').replace(/\s/g, '');
+  if (!/^\d{6}$/.test(c)) return null;
+  const key = base32Decode(secret);
+  const now = Math.floor(Date.now() / 30000);
+  for (const step of [now, now - 1, now + 1]) {
+    if (step <= (lastStep || 0)) continue;
+    if (crypto.timingSafeEqual(Buffer.from(hotp(key, step)), Buffer.from(c))) return step;
+  }
+  return null;
+}
+
+const sha256 = (v) => crypto.createHash('sha256').update(v).digest('hex');
+const normalizeRecovery = (v) => String(v || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+
+function newRecoveryCodes() {
+  return Array.from({ length: 10 }, () => {
+    const c = base32Encode(crypto.randomBytes(5)).toLowerCase();
+    return `${c.slice(0, 4)}-${c.slice(4, 8)}`;
+  });
+}
+
+function useRecoveryCode(user, code) {
+  const list = JSON.parse(user.recovery_codes || '[]');
+  const hash = sha256(normalizeRecovery(code));
+  const i = list.indexOf(hash);
+  if (i < 0) return false;
+  list.splice(i, 1);
+  db.prepare('UPDATE users SET recovery_codes = ? WHERE id = ?').run(JSON.stringify(list), user.id);
+  return true;
+}
+
+// second step of the login: ticket from the password step -> code
+const tickets = new Map();
+
+function checkSecondFactor(user, code) {
+  const step = totpStep(user.totp_secret, code, user.totp_last);
+  if (step) {
+    db.prepare('UPDATE users SET totp_last = ? WHERE id = ?').run(step, user.id);
+    return 'totp';
+  }
+  if (normalizeRecovery(code).length === 8 && useRecoveryCode(user, code)) return 'recovery';
+  return null;
+}
+
+async function verifyPassword(user, password) {
+  return bcrypt.compare(String(password || ''), user.password_hash);
+}
+
+// ---------- Routes ----------
+
+export const authRouter = express.Router();
+
+authRouter.get('/status', (req, res) => {
+  res.json({ setupRequired: !hasUsers(), user: sessionUser(req) });
+});
+
+authRouter.post('/setup', ah(async (req, res) => {
+  if (hasUsers()) throw new HttpError(403, 'Es existiert bereits ein Admin-Konto');
+  validateCredentials(req.body);
+  const hash = await bcrypt.hash(req.body.password, 12);
+  const info = db.prepare('INSERT INTO users (username, password_hash) VALUES (?, ?)').run(req.body.username.trim(), hash);
+  recordAttempt(req, req.body.username.trim(), true, 'setup');
+  startSession(req, res, info.lastInsertRowid);
+  res.json({ ok: true });
+}));
+
+authRouter.post('/login', ah(async (req, res) => {
+  const username = String(req.body?.username || '').trim();
+  assertNotLocked(req, username);
+  const user = db.prepare('SELECT * FROM users WHERE username = ?').get(username);
+  const ok = await bcrypt.compare(String(req.body?.password || ''), user?.password_hash || DUMMY_HASH);
+  if (!user || !ok) {
+    failLogin(req, username, 'password');
+    throw new HttpError(401, 'Benutzername oder Passwort falsch');
+  }
+  if (user.totp_secret) {
+    const ticket = crypto.randomBytes(24).toString('hex');
+    tickets.set(ticket, { userId: user.id, expires: Date.now() + 5 * 60 * 1000, tries: 0 });
+    for (const [k, t] of tickets) if (t.expires < Date.now()) tickets.delete(k);
+    return res.json({ twofactor: true, ticket });
+  }
+  succeedLogin(req, user);
+  startSession(req, res, user.id);
+  res.json({ ok: true });
+}));
+
+authRouter.post('/login/2fa', ah(async (req, res) => {
+  const t = tickets.get(String(req.body?.ticket || ''));
+  if (!t || t.expires < Date.now()) throw new HttpError(401, 'Die Anmeldung ist abgelaufen. Bitte noch einmal mit Passwort anmelden.');
+  const user = db.prepare('SELECT * FROM users WHERE id = ?').get(t.userId);
+  assertNotLocked(req, user.username);
+  const how = checkSecondFactor(user, req.body?.code);
+  if (!how) {
+    t.tries++;
+    if (t.tries >= 5) tickets.delete(req.body.ticket);
+    failLogin(req, user.username, '2fa');
+    throw new HttpError(401, t.tries >= 5 ? 'Zu viele falsche Codes. Bitte noch einmal mit Passwort anmelden.' : 'Der Code ist falsch oder abgelaufen');
+  }
+  tickets.delete(req.body.ticket);
+  succeedLogin(req, user);
+  startSession(req, res, user.id);
+  const left = JSON.parse(db.prepare('SELECT recovery_codes FROM users WHERE id = ?').get(user.id).recovery_codes || '[]').length;
+  res.json({ ok: true, recoveryUsed: how === 'recovery', recoveryLeft: left });
+}));
+
+authRouter.post('/logout', (req, res) => {
+  const token = parseCookies(req.headers.cookie)[COOKIE];
+  if (token) db.prepare('DELETE FROM sessions WHERE token = ?').run(token);
+  res.clearCookie(COOKIE, { path: '/' });
+  res.json({ ok: true });
+});
+
+authRouter.post('/password', requireAuth, ah(async (req, res) => {
+  const { current, next } = req.body || {};
+  const user = db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id);
+  if (!(await verifyPassword(user, current))) throw new HttpError(400, 'Aktuelles Passwort ist falsch');
+  validateCredentials({ username: user.username, password: next });
+  db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(await bcrypt.hash(next, 12), user.id);
+  // a new password signs out every other device
+  db.prepare('DELETE FROM sessions WHERE user_id = ? AND rowid != ?').run(user.id, req.user.session);
+  res.json({ ok: true });
+}));
+
+// ---------- Security settings ----------
+
+authRouter.get('/security', requireAuth, (req, res) => {
+  const user = db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id);
+  const sessions = db.prepare('SELECT rowid AS id, created_at, last_seen, ip, user_agent FROM sessions WHERE user_id = ? AND expires > ? ORDER BY last_seen DESC')
+    .all(user.id, Date.now()).map((s) => ({ ...s, current: s.id === req.user.session }));
+  const logins = db.prepare('SELECT ts, ip, username, ok, reason FROM login_attempts ORDER BY ts DESC LIMIT 25').all();
+  const since = Date.now() - 30 * 86400000;
+  const failed30 = db.prepare('SELECT COUNT(*) AS n FROM login_attempts WHERE ok = 0 AND ts > ?').get(since).n;
+  res.json({
+    twofactor: Boolean(user.totp_secret),
+    recoveryLeft: JSON.parse(user.recovery_codes || '[]').length,
+    sessions,
+    logins,
+    failed30,
+    lockout: { perIp: MAX_PER_IP, perUser: MAX_PER_USER, minutes: WINDOW / 60000 },
+  });
+});
+
+authRouter.post('/2fa/setup', requireAuth, ah(async (req, res) => {
+  const user = db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id);
+  if (!(await verifyPassword(user, req.body?.password))) throw new HttpError(400, 'Passwort ist falsch');
+  const secret = base32Encode(crypto.randomBytes(20));
+  db.prepare('UPDATE users SET totp_pending = ? WHERE id = ?').run(secret, user.id);
+  const label = encodeURIComponent(`Nexus:${user.username}`);
+  const uri = `otpauth://totp/${label}?secret=${secret}&issuer=${encodeURIComponent('Nexus')}&algorithm=SHA1&digits=6&period=30`;
+  const qr = await QRCode.toString(uri, { type: 'svg', margin: 1, errorCorrectionLevel: 'M' });
+  res.json({ secret: secret.replace(/(.{4})/g, '$1 ').trim(), uri, qr });
+}));
+
+authRouter.post('/2fa/enable', requireAuth, (req, res) => {
+  const user = db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id);
+  if (!user.totp_pending) throw new HttpError(400, 'Bitte die Einrichtung neu starten');
+  const step = totpStep(user.totp_pending, req.body?.code);
+  if (!step) throw new HttpError(400, 'Der Code stimmt nicht. Prüfe, ob die Uhrzeit auf Handy und Server stimmt.');
+  const codes = newRecoveryCodes();
+  db.prepare('UPDATE users SET totp_secret = totp_pending, totp_pending = NULL, totp_last = ?, recovery_codes = ? WHERE id = ?')
+    .run(step, JSON.stringify(codes.map((c) => sha256(normalizeRecovery(c)))), user.id);
+  // other devices have to sign in again with the second factor
+  db.prepare('DELETE FROM sessions WHERE user_id = ? AND rowid != ?').run(user.id, req.user.session);
+  alert('ok', 'Anmeldung', `Zwei-Faktor-Anmeldung für "${user.username}" eingeschaltet`);
+  res.json({ ok: true, recovery: codes });
+});
+
+authRouter.post('/2fa/disable', requireAuth, ah(async (req, res) => {
+  const user = db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id);
+  if (!(await verifyPassword(user, req.body?.password))) throw new HttpError(400, 'Passwort ist falsch');
+  if (user.totp_secret && !checkSecondFactor(user, req.body?.code)) throw new HttpError(400, 'Der Code ist falsch');
+  db.prepare('UPDATE users SET totp_secret = NULL, totp_pending = NULL, totp_last = NULL, recovery_codes = NULL WHERE id = ?').run(user.id);
+  alert('warning', 'Anmeldung', `Zwei-Faktor-Anmeldung für "${user.username}" ausgeschaltet`);
+  res.json({ ok: true });
+}));
+
+authRouter.post('/2fa/recovery', requireAuth, ah(async (req, res) => {
+  const user = db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id);
+  if (!user.totp_secret) throw new HttpError(400, 'Zwei-Faktor-Anmeldung ist nicht eingeschaltet');
+  if (!(await verifyPassword(user, req.body?.password))) throw new HttpError(400, 'Passwort ist falsch');
+  const codes = newRecoveryCodes();
+  db.prepare('UPDATE users SET recovery_codes = ? WHERE id = ?').run(JSON.stringify(codes.map((c) => sha256(normalizeRecovery(c)))), user.id);
+  res.json({ recovery: codes });
+}));
+
+authRouter.delete('/sessions/:id', requireAuth, (req, res) => {
+  db.prepare('DELETE FROM sessions WHERE rowid = ? AND user_id = ?').run(Number(req.params.id), req.user.id);
+  res.json({ ok: true });
+});
+
+authRouter.delete('/sessions', requireAuth, (req, res) => {
+  const r = db.prepare('DELETE FROM sessions WHERE user_id = ? AND rowid != ?').run(req.user.id, req.user.session);
+  res.json({ ok: true, removed: r.changes });
+});

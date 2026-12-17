@@ -1,0 +1,142 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import express from 'express';
+import { authRouter, requireAuth } from './auth.js';
+import { dataRouter } from './routes/data.js';
+import { widgetsRouter } from './routes/widgets.js';
+import { filesRouter } from './routes/files.js';
+import { systemRouter } from './routes/system.js';
+import { mediaRouter } from './routes/media.js';
+import { gamesRouter } from './routes/games.js';
+import { financeRouter, startFinance } from './routes/finance.js';
+import { travelRouter, startTravel } from './routes/travel.js';
+import { spotifyRouter } from './routes/spotify.js';
+import { journalRouter } from './routes/journal.js';
+import { plannerRouter, icsRouter, startPlanner } from './routes/planner.js';
+import { foodRouter } from './routes/food.js';
+import { wishlistRouter, startWishlist } from './routes/wishlist.js';
+import { lettersRouter, startLetters } from './routes/letters.js';
+import { todayRouter } from './routes/today.js';
+import { drawingsRouter } from './routes/drawings.js';
+import { startMedia } from './media.js';
+import { startJellyfin } from './jellyfin.js';
+import { startGames } from './games.js';
+import { startMonitors } from './monitor.js';
+import { DATA_DIR } from './db.js';
+import { attachConsole } from './console.js';
+
+// a background job that forgets a .catch() should be logged, not take the whole portal down
+process.on('unhandledRejection', (e) => console.error('Unbehandelter Fehler:', e));
+
+const app = express();
+app.disable('x-powered-by');
+// Behind Caddy (docker-compose) the client address and https come from X-Forwarded-For/-Proto; only
+// the proxy network named in TRUST_PROXY may set them, so a browser can't fake its address (login lockout)
+app.set('trust proxy', ['loopback', ...String(process.env.TRUST_PROXY || '').split(',').map((s) => s.trim()).filter(Boolean)]);
+app.use((req, res, next) => {
+  res.set({ 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'same-origin', 'X-Frame-Options': 'SAMEORIGIN' });
+  next();
+});
+
+// login and setup only need small bodies; everything else is parsed after the session check,
+// so nobody without a login can make the server read 25 MB of JSON
+app.use('/api/auth', express.json({ limit: '100kb' }), authRouter);
+// calendar subscription for phones; the secret token in the address replaces the login
+app.use(icsRouter);
+app.use('/api', requireAuth, express.json({ limit: '25mb' }), dataRouter, widgetsRouter, filesRouter, systemRouter, mediaRouter, gamesRouter, financeRouter, travelRouter, spotifyRouter, journalRouter, plannerRouter, foodRouter, wishlistRouter, lettersRouter, todayRouter, drawingsRouter);
+app.use('/api', (req, res) => res.status(404).json({ error: 'Nicht gefunden' }));
+
+// the build writes .br and .gz copies of the text assets; hand those out when the browser accepts them
+const TYPES = { '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.html': 'text/html; charset=utf-8', '.svg': 'image/svg+xml', '.json': 'application/json; charset=utf-8' };
+const ENCODINGS = [['br', '.br'], ['gzip', '.gz']];
+function precompressed(root) {
+  const exists = new Map();
+  const has = (file) => {
+    if (!exists.has(file)) exists.set(file, fs.existsSync(file));
+    return exists.get(file);
+  };
+  return (req, res, next) => {
+    const type = TYPES[path.extname(req.path)];
+    if ((req.method !== 'GET' && req.method !== 'HEAD') || !type) return next();
+    res.vary('Accept-Encoding');
+    const accepted = String(req.headers['accept-encoding'] || '').split(',').map((e) => e.split(';')[0].trim());
+    for (const [encoding, ext] of ENCODINGS) {
+      const file = path.join(root, req.path + ext);
+      if (!accepted.includes(encoding) || !file.startsWith(root + path.sep) || !has(file)) continue;
+      res.set({ 'Content-Encoding': encoding, 'Content-Type': type });
+      req.url = req.path + ext;
+      break;
+    }
+    next();
+  };
+}
+
+// Content Security Policy of the app page: scripts only from the portal itself (plus the small inline theme
+// script, allowed by its hash), so injected markup can't run code. Images, embedded services and map tiles
+// may come from anywhere; the WebSocket for the Proxmox console goes back to the same host.
+function cspFor(html) {
+  const hashes = [...html.matchAll(/<script(?![^>]*\bsrc\s*=)[^>]*>([\s\S]*?)<\/script>/gi)]
+    .map((m) => `'sha256-${crypto.createHash('sha256').update(m[1]).digest('base64')}'`);
+  return (host) => {
+    const self = /^[a-z0-9.:[\]-]{1,255}$/i.test(host || '') ? ` ws://${host} wss://${host}` : '';
+    return [
+      "default-src 'self'",
+      // sdk.scdn.co: Spotify's Web Playback SDK (music plays in the browser; the player itself runs in Spotify's iframe)
+      `script-src 'self' https://sdk.scdn.co ${hashes.join(' ')}`.trim(),
+      "style-src 'self' 'unsafe-inline'",
+      "img-src 'self' data: blob: http: https:",
+      "media-src 'self' blob:",
+      "font-src 'self' data:",
+      // blob:/data: for the download helper of the Android app (PDF and CSV exports)
+      `connect-src 'self' blob: data:${self}`,
+      "frame-src 'self' blob: http: https:",
+      "worker-src 'self' blob:",
+      "object-src 'none'",
+      "base-uri 'self'",
+      "form-action 'self'",
+      "frame-ancestors 'self'",
+    ].join('; ');
+  };
+}
+
+const publicDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../public');
+if (fs.existsSync(publicDir)) {
+  const indexFile = path.join(publicDir, 'index.html');
+  const csp = cspFor(fs.existsSync(indexFile) ? fs.readFileSync(indexFile, 'utf8') : '');
+  app.use(precompressed(publicDir));
+  app.use(express.static(publicDir, {
+    index: false,
+    setHeaders: (res, file) => {
+      // file names under assets/ carry a content hash, so they never change
+      res.set('Cache-Control', file.includes(`${path.sep}assets${path.sep}`) ? 'public, max-age=31536000, immutable' : 'no-cache');
+      if (/\.html(\.br|\.gz)?$/.test(file)) res.set('Content-Security-Policy', csp(res.req.headers.host));
+    },
+  }));
+  // a chunk from an older build must fail as such, not come back as the HTML page
+  app.use('/assets', (req, res) => res.status(404).end());
+  app.get('*', (req, res) => res.sendFile(indexFile, { headers: { 'Cache-Control': 'no-cache', 'Content-Security-Policy': csp(req.headers.host) } }));
+}
+
+// eslint-disable-next-line no-unused-vars
+app.use((err, req, res, next) => {
+  const status = err.status || (err.code === 'LIMIT_FILE_SIZE' ? 413 : err.name === 'MulterError' ? 400 : 500);
+  if (status >= 500) console.error(err);
+  res.status(status).json({ error: err.message || 'Serverfehler', code: err.code });
+});
+
+const port = Number(process.env.PORT) || 3000;
+const server = app.listen(port, '0.0.0.0', () => {
+  console.log(`Nexus läuft auf Port ${port} (Daten: ${DATA_DIR})`);
+  startMonitors();
+  startMedia();
+  startGames();
+  startJellyfin();
+  startFinance();
+  startTravel();
+  startPlanner();
+  startLetters();
+  startWishlist();
+});
+attachConsole(server);

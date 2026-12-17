@@ -1,0 +1,16 @@
+# Entrance of Nexus. Caddy runs unprivileged on port 8080, docker-compose publishes it as NEXUS_PORT.
+# It speaks plain http; for HTTPS put your own reverse proxy in front and name it in TRUSTED_PROXIES (.env).
+{
+	http_port 8080
+	auto_https off
+	servers {
+		protocols h1 h2
+		# believe X-Forwarded-For/-Proto only from that proxy (real client IP, https → Secure cookie)
+		trusted_proxies static {$TRUSTED_PROXIES:127.0.0.1/32}
+	}
+}
+
+# http://<IP of the server> and every host name the proxy forwards
+http:// {
+	reverse_proxy homelab:3000
+}

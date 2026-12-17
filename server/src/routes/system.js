@@ -1,0 +1,508 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { pipeline } from 'node:stream/promises';
+import express from 'express';
+import { db, getSetting, setSetting, ALERT_DEFAULTS } from '../db.js';
+import { ah, HttpError } from '../util.js';
+import { overview, rrd, guestConfig, guestAction, testConnection, guestInterfaces, nodeHardware, diskSmart, nodeNetwork, resolveNode, nodeName } from '../proxmox.js';
+import { setNodeWindows, nodeMaintenance } from '../pvemaint.js';
+import { openConsole } from '../console.js';
+import { markIntentional } from '../monitor.js';
+import { sendMail, SMTP_DEFAULTS } from '../mailer.js';
+import { sendNtfy, NTFY_DEFAULTS } from '../ntfy.js';
+import * as immich from '../immich.js';
+import * as airtrail from '../airtrail.js';
+import * as spotify from '../spotify.js';
+import { search, related } from '../graph.js';
+import { HA_DEFAULTS, ha } from './widgets.js';
+import { haRestart } from '../halive.js';
+import * as media from '../media.js';
+import * as jellyfin from '../jellyfin.js';
+import * as games from '../games.js';
+
+export const systemRouter = express.Router();
+
+// ---------- Proxmox ----------
+
+systemRouter.get('/proxmox/overview', ah(async (req, res) => res.json(await overview())));
+
+systemRouter.get('/proxmox/rrd/:type/:vmid?', ah(async (req, res) => {
+  res.json(await rrd(req.params.type, req.params.vmid, String(req.query.timeframe || 'hour'), req.query.node ? String(req.query.node) : ''));
+}));
+
+systemRouter.get('/proxmox/config/:type/:vmid', ah(async (req, res) => {
+  res.json(await guestConfig(req.params.type, req.params.vmid));
+}));
+
+systemRouter.get('/proxmox/interfaces/:type/:vmid', ah(async (req, res) => {
+  res.json(await guestInterfaces(req.params.type, req.params.vmid));
+}));
+
+// which inventory entry is which Proxmox node ({ nodes: { pve1: 12 } }; inventory_id is the
+// single link from before clusters were supported and belongs to the default node)
+const nodeParam = (req) => (req.query.node ? String(req.query.node) : '');
+
+async function nodeMeta(node) {
+  const meta = getSetting('proxmox_meta', {});
+  const id = meta.nodes?.[node] ?? (node === await nodeName() ? meta.inventory_id : null);
+  return { node, inventory_id: id ?? null };
+}
+
+systemRouter.get('/proxmox/meta', ah(async (req, res) => res.json(await nodeMeta(await resolveNode(nodeParam(req))))));
+systemRouter.put('/proxmox/meta', ah(async (req, res) => {
+  const node = await resolveNode(req.body?.node ? String(req.body.node) : '');
+  const id = Number(req.body?.inventory_id) || null;
+  const meta = getSetting('proxmox_meta', {});
+  const valid = id && db.prepare('SELECT id FROM inventory WHERE id = ?').get(id) ? id : null;
+  const defaultNode = await nodeName();
+  setSetting('proxmox_meta', {
+    nodes: { ...(meta.nodes || {}), [node]: valid },
+    // the old single link is moved into the map once the default node is saved
+    inventory_id: node === defaultNode ? null : meta.inventory_id ?? null,
+  });
+  res.json(await nodeMeta(node));
+}));
+
+systemRouter.get('/proxmox/hardware', ah(async (req, res) => res.json(await nodeHardware(nodeParam(req)))));
+
+systemRouter.get('/proxmox/smart', ah(async (req, res) => res.json(await diskSmart(req.query.disk, nodeParam(req)))));
+
+systemRouter.get('/proxmox/network', ah(async (req, res) => res.json(await nodeNetwork(nodeParam(req)))));
+
+// maintenance windows of a node: no alerts for the node, its guests and the services on them
+systemRouter.put('/proxmox/maintenance/:node', ah(async (req, res) => {
+  const node = await resolveNode(String(req.params.node));
+  setNodeWindows(node, req.body?.maintenance ?? null);
+  res.json({ node, ...nodeMaintenance(node) });
+}));
+
+systemRouter.post('/proxmox/console/:type/:vmid', ah(async (req, res) => {
+  res.json(await openConsole(req.params.type, req.params.vmid, req.user));
+}));
+
+systemRouter.post('/proxmox/action/:type/:vmid/:action', ah(async (req, res) => {
+  markIntentional(req.params.vmid);
+  res.json({ task: await guestAction(req.params.type, req.params.vmid, req.params.action) });
+}));
+
+// ---------- Global search & cross-references ----------
+
+systemRouter.get('/search', ah(async (req, res) => res.json(await search(req.query.q))));
+systemRouter.get('/links', ah(async (req, res) => res.json(await related(String(req.query.type || ''), String(req.query.id || '')))));
+
+// ---------- Immich ----------
+
+systemRouter.get('/immich/random', ah(async (req, res) => {
+  res.json({ photos: await immich.randomPhotos(req.query.count), webUrl: immich.webUrl(), slideSeconds: immich.slideSeconds() });
+}));
+
+systemRouter.get('/immich/library', ah(async (req, res) => {
+  const { page, order, type, favorite, person, after, before, q } = req.query;
+  res.json({ ...(await immich.library({ page, order, type, favorite: favorite === '1', person, after, before, query: q })), webUrl: immich.webUrl() });
+}));
+
+systemRouter.get('/immich/overview', ah(async (req, res) => {
+  res.json({ ...(await immich.overview()), webUrl: immich.webUrl() });
+}));
+
+systemRouter.get('/immich/asset/:id', ah(async (req, res) => {
+  res.json(await immich.asset(req.params.id));
+}));
+
+systemRouter.get('/immich/person/:id/thumb', ah(async (req, res) => {
+  const upstream = await immich.personThumbnail(req.params.id);
+  res.set('Content-Type', upstream.headers['content-type'] || 'image/jpeg');
+  res.set('Cache-Control', 'private, max-age=86400');
+  for await (const chunk of upstream.body) res.write(chunk);
+  res.end();
+}));
+
+systemRouter.get('/immich/video/:id', ah(async (req, res) => {
+  const upstream = await immich.video(req.params.id, req.headers.range);
+  res.status(upstream.statusCode);
+  for (const h of ['content-type', 'content-length', 'content-range', 'accept-ranges']) {
+    if (upstream.headers[h]) res.set(h, upstream.headers[h]);
+  }
+  res.set('Cache-Control', 'private, max-age=3600');
+  // pipeline also stops pulling from Immich when the player seeks or the viewer closes
+  await pipeline(upstream.body, res).catch(() => {});
+}));
+
+systemRouter.get('/immich/thumb/:id', ah(async (req, res) => {
+  const upstream = await immich.thumbnail(req.params.id, req.query.size);
+  res.set('Content-Type', upstream.headers['content-type'] || 'image/jpeg');
+  res.set('Cache-Control', 'private, max-age=86400');
+  for await (const chunk of upstream.body) res.write(chunk);
+  res.end();
+}));
+
+// ---------- Dashboard layout ----------
+
+systemRouter.get('/dashboard/layout', (req, res) => res.json(getSetting('dashboard', { widgets: [] })));
+
+// version 4 (dashboard redesign 2026-12-17): the list holds exactly the modules on the dashboard, each in one of the
+// user's own groups (sections: id + name, in order); the client migrates version 3 layouts on read
+const DEFAULT_SECTIONS = [
+  { id: 'alltag', label: 'Alltag' }, { id: 'medien', label: 'Medien' }, { id: 'homelab', label: 'Homelab' }, { id: 'allgemein', label: 'Allgemein' },
+];
+systemRouter.put('/dashboard/layout', (req, res) => {
+  const ids = new Set();
+  let sections = (Array.isArray(req.body?.sections) ? req.body.sections.slice(0, 30) : [])
+    .filter((x) => x && typeof x.id === 'string' && /^[a-z0-9-]{1,40}$/.test(x.id) && !ids.has(x.id) && ids.add(x.id))
+    .map((x) => ({ id: x.id, label: (typeof x.label === 'string' ? x.label.trim().slice(0, 40) : '') || 'Gruppe' }));
+  if (!sections.length) sections = DEFAULT_SECTIONS;
+  const valid = new Set(sections.map((x) => x.id));
+  const list = Array.isArray(req.body?.widgets) ? req.body.widgets.slice(0, 50) : [];
+  const seen = new Set();
+  const widgets = list
+    .filter((w) => w && typeof w.id === 'string' && /^[a-z0-9-]{1,40}$/.test(w.id) && !seen.has(w.id) && seen.add(w.id))
+    .map((w) => ({ id: w.id, size: 's', section: valid.has(w.section) ? w.section : sections[0].id }));
+  setSetting('dashboard', { version: 4, sections, widgets });
+  res.json({ version: 4, sections, widgets });
+});
+
+// ---------- Appearance (design + own adjustments, shared by all devices; light/dark stays per device) ----------
+
+const APPEARANCE_ENUMS = {
+  tint: ['design', 'neutral', 'warm', 'cool', 'primary'], pill: ['design', 'square', 'pill'], cards: ['border', 'flat', 'lines'],
+  font: ['design', 'barlow', 'system', 'mono'], display: ['design', 'condensed', 'same'], size: ['small', 'normal', 'large', 'xlarge'],
+  density: ['compact', 'normal', 'airy'], sidebar: ['design', 'light', 'dark', 'primary', 'bg'], motion: ['on', 'reduced', 'off'],
+};
+const HEX_KEYS = ['primary', 'primaryDark', 'secondary', 'secondaryDark'];
+
+systemRouter.get('/appearance', (req, res) => res.json(getSetting('appearance', {})));
+
+systemRouter.put('/appearance', (req, res) => {
+  const b = req.body || {};
+  const design = typeof b.design === 'string' && /^[a-z]{1,20}$/.test(b.design) ? b.design : 'standard';
+  const custom = {};
+  const c = b.custom && typeof b.custom === 'object' ? b.custom : {};
+  for (const k of HEX_KEYS) if (typeof c[k] === 'string' && /^#[0-9a-f]{6}$/i.test(c[k])) custom[k] = c[k].toLowerCase();
+  for (const [k, list] of Object.entries(APPEARANCE_ENUMS)) if (list.includes(c[k])) custom[k] = c[k];
+  if (typeof c.round === 'number' && c.round >= 0 && c.round <= 2) custom.round = Math.round(c.round * 100) / 100;
+  const value = { design, custom, updated: Date.now() };
+  setSetting('appearance', value);
+  res.json(value);
+});
+
+// ---------- Settings ----------
+
+const PROXMOX_DEFAULTS = { url: '', tokenId: '', secret: '', node: '', verifyTls: false };
+
+function masked() {
+  const proxmox = getSetting('proxmox', PROXMOX_DEFAULTS);
+  const smtp = getSetting('smtp', SMTP_DEFAULTS);
+  return {
+    proxmox: { ...proxmox, secret: '', hasSecret: Boolean(proxmox.secret) },
+    smtp: { ...smtp, pass: '', hasPass: Boolean(smtp.pass) },
+    ntfy: (() => {
+      const c = getSetting('ntfy', NTFY_DEFAULTS);
+      return { ...c, token: '', hasToken: Boolean(c.token) };
+    })(),
+    alerts: getSetting('alerts', ALERT_DEFAULTS),
+    homeassistant: (() => {
+      const c = getSetting('homeassistant', HA_DEFAULTS);
+      return { url: c.url, verifyTls: c.verifyTls, token: '', hasToken: Boolean(c.token) };
+    })(),
+    immich: (() => {
+      const c = getSetting('immich', immich.IMMICH_DEFAULTS);
+      return { ...c, apiKey: '', hasKey: Boolean(c.apiKey) };
+    })(),
+    airtrail: (() => {
+      const c = getSetting('airtrail', airtrail.AIRTRAIL_DEFAULTS);
+      return { ...c, apiKey: '', hasKey: Boolean(c.apiKey) };
+    })(),
+    tmdb: (() => {
+      const c = getSetting('tmdb', media.TMDB_DEFAULTS);
+      return { language: c.language, services: c.services || [], token: '', hasToken: Boolean(c.token) };
+    })(),
+    jellyfin: (() => {
+      const c = { ...jellyfin.JELLYFIN_DEFAULTS, ...getSetting('jellyfin', jellyfin.JELLYFIN_DEFAULTS) };
+      return { ...c, apiKey: '', hasKey: Boolean(c.apiKey) };
+    })(),
+    igdb: (() => {
+      const c = getSetting('igdb', games.IGDB_DEFAULTS);
+      return { clientId: c.clientId, clientSecret: '', hasSecret: Boolean(c.clientSecret) };
+    })(),
+    steam: (() => {
+      const c = getSetting('steam', games.STEAM_DEFAULTS);
+      return { steamId: c.steamId, autoAdd: c.autoAdd !== false, apiKey: '', hasKey: Boolean(c.apiKey) };
+    })(),
+    spotify: spotify.publicConfig(),
+  };
+}
+
+function mergeIgdb(body) {
+  const old = getSetting('igdb', games.IGDB_DEFAULTS);
+  const clientId = String(body.clientId ?? old.clientId ?? '').trim();
+  if (clientId && !/^[a-z0-9]{10,64}$/i.test(clientId)) throw new HttpError(400, 'Die Client-ID besteht nur aus Buchstaben und Ziffern');
+  return { clientId, clientSecret: body.clientSecret ? String(body.clientSecret).trim() : old.clientSecret };
+}
+
+// the Steam ID may come as SteamID64, profile link or custom name; stored is the SteamID64
+async function mergeSteam(body) {
+  const old = getSetting('steam', games.STEAM_DEFAULTS);
+  const apiKey = body.apiKey ? String(body.apiKey).trim() : old.apiKey;
+  if (apiKey && !/^[A-F0-9]{32}$/i.test(apiKey)) throw new HttpError(400, 'Der Steam-Web-API-Schlüssel hat 32 Zeichen (Ziffern und A–F)');
+  const raw = String(body.steamId ?? old.steamId ?? '').trim();
+  const steamId = raw ? await games.normalizeSteamId(raw, { apiKey }) : '';
+  return { apiKey, steamId, autoAdd: 'autoAdd' in body ? Boolean(body.autoAdd) : old.autoAdd !== false };
+}
+
+const TMDB_LANGUAGES = ['de-DE', 'de-AT', 'de-CH', 'en-US', 'en-GB'];
+function mergeTmdb(body) {
+  const old = getSetting('tmdb', media.TMDB_DEFAULTS);
+  return {
+    token: body.token ? String(body.token).trim() : old.token,
+    language: TMDB_LANGUAGES.includes(body.language) ? body.language : old.language,
+    services: Array.isArray(body.services) ? [...new Set(body.services.map(Number).filter((n) => Number.isInteger(n) && n > 0))].slice(0, 50) : old.services || [],
+  };
+}
+
+function mergeJellyfin(body) {
+  const old = { ...jellyfin.JELLYFIN_DEFAULTS, ...getSetting('jellyfin', jellyfin.JELLYFIN_DEFAULTS) };
+  const url = String(body.url ?? old.url ?? '').trim();
+  const publicUrl = String(body.publicUrl ?? old.publicUrl ?? '').trim();
+  for (const u of [url, publicUrl]) if (u && !/^https?:\/\/[^\s]+$/i.test(u)) throw new HttpError(400, 'Adresse muss mit http:// oder https:// beginnen');
+  const userId = String(body.userId ?? old.userId ?? '').trim();
+  if (userId && !/^[a-f0-9-]{32,36}$/i.test(userId)) throw new HttpError(400, 'Ungültige Benutzer-ID');
+  const flag = (k) => (k in body ? Boolean(body[k]) : old[k]);
+  return {
+    url, publicUrl, userId,
+    apiKey: body.apiKey ? String(body.apiKey).trim() : old.apiKey,
+    verifyTls: flag('verifyTls'), importWatched: flag('importWatched'), autoAdd: flag('autoAdd'), pushWatched: flag('pushWatched'),
+  };
+}
+
+function mergeImmich(body) {
+  const old = getSetting('immich', immich.IMMICH_DEFAULTS);
+  return {
+    url: String(body.url || '').trim(),
+    publicUrl: String(body.publicUrl || '').trim(),
+    apiKey: body.apiKey ? String(body.apiKey).trim() : old.apiKey,
+    verifyTls: Boolean(body.verifyTls),
+    slideSeconds: Math.max(3, Math.min(600, Math.round(Number(body.slideSeconds)) || old.slideSeconds)),
+  };
+}
+
+function mergeAirtrail(body) {
+  const old = getSetting('airtrail', airtrail.AIRTRAIL_DEFAULTS);
+  const url = String(body.url || '').trim();
+  const publicUrl = String(body.publicUrl || '').trim();
+  for (const u of [url, publicUrl]) if (u && !/^https?:\/\/[^\s]+$/i.test(u)) throw new HttpError(400, 'Adresse muss mit http:// oder https:// beginnen');
+  return {
+    url,
+    publicUrl,
+    apiKey: body.apiKey ? String(body.apiKey).trim() : old.apiKey,
+    verifyTls: Boolean(body.verifyTls),
+  };
+}
+
+// Secret fields left empty in the form keep their stored value.
+function mergeProxmox(body) {
+  const old = getSetting('proxmox', PROXMOX_DEFAULTS);
+  return {
+    url: String(body.url || '').trim(),
+    tokenId: String(body.tokenId || '').trim(),
+    secret: body.secret ? String(body.secret).trim() : old.secret,
+    node: String(body.node || '').trim(),
+    verifyTls: Boolean(body.verifyTls),
+  };
+}
+
+function mergeSmtp(body) {
+  const old = getSetting('smtp', SMTP_DEFAULTS);
+  return {
+    host: String(body.host || '').trim(),
+    port: Number(body.port) || 587,
+    secure: Boolean(body.secure),
+    user: String(body.user || '').trim(),
+    pass: body.pass ? String(body.pass) : old.pass,
+    from: String(body.from || '').trim(),
+    to: String(body.to || '').trim(),
+  };
+}
+
+systemRouter.get('/settings', (req, res) => res.json(masked()));
+
+systemRouter.put('/settings/proxmox', (req, res) => {
+  setSetting('proxmox', mergeProxmox(req.body || {}));
+  res.json(masked());
+});
+
+systemRouter.post('/settings/proxmox/test', ah(async (req, res) => {
+  res.json(await testConnection(mergeProxmox(req.body || {})));
+}));
+
+systemRouter.put('/settings/smtp', (req, res) => {
+  setSetting('smtp', mergeSmtp(req.body || {}));
+  res.json(masked());
+});
+
+systemRouter.post('/settings/smtp/test', ah(async (req, res) => {
+  await sendMail('[Nexus] Test-E-Mail', 'Die E-Mail-Benachrichtigungen von Nexus funktionieren.', mergeSmtp(req.body || {}));
+  res.json({ ok: true });
+}));
+
+function mergeNtfy(body) {
+  const old = getSetting('ntfy', NTFY_DEFAULTS);
+  const server = String(body.server || '').trim().replace(/\/+$/, '') || NTFY_DEFAULTS.server;
+  if (!/^https?:\/\//i.test(server)) throw new HttpError(400, 'Server muss mit http:// oder https:// beginnen');
+  const topic = String(body.topic || '').trim();
+  if (topic && !/^[\w-]{1,64}$/.test(topic)) throw new HttpError(400, 'Thema: nur Buchstaben, Ziffern, - und _ (max. 64 Zeichen)');
+  return { server, topic, token: body.token ? String(body.token).trim() : old.token };
+}
+
+systemRouter.put('/settings/ntfy', (req, res) => {
+  setSetting('ntfy', mergeNtfy(req.body || {}));
+  res.json(masked());
+});
+
+systemRouter.post('/settings/ntfy/test', ah(async (req, res) => {
+  await sendNtfy('ok', 'Nexus Test', 'Die Push-Benachrichtigungen von Nexus funktionieren.', mergeNtfy(req.body || {}));
+  res.json({ ok: true });
+}));
+
+systemRouter.put('/settings/immich', (req, res) => {
+  setSetting('immich', mergeImmich(req.body || {}));
+  res.json(masked());
+});
+
+systemRouter.post('/settings/immich/test', ah(async (req, res) => {
+  res.json(await immich.testConnection(mergeImmich(req.body || {})));
+}));
+
+systemRouter.put('/settings/airtrail', (req, res) => {
+  setSetting('airtrail', mergeAirtrail(req.body || {}));
+  res.json(masked());
+});
+
+systemRouter.post('/settings/airtrail/test', ah(async (req, res) => {
+  res.json(await airtrail.testConnection(mergeAirtrail(req.body || {})));
+}));
+
+systemRouter.put('/settings/spotify', (req, res) => {
+  spotify.saveConfig(req.body || {});
+  res.json(masked());
+});
+
+systemRouter.put('/settings/tmdb', (req, res) => {
+  setSetting('tmdb', mergeTmdb(req.body || {}));
+  res.json(masked());
+});
+
+systemRouter.post('/settings/tmdb/test', ah(async (req, res) => {
+  const c = mergeTmdb(req.body || {});
+  if (!c.token) throw new HttpError(400, 'Bitte zuerst den Token eintragen');
+  res.json(await media.testConnection(c));
+}));
+
+systemRouter.put('/settings/jellyfin', (req, res) => {
+  const c = mergeJellyfin(req.body || {});
+  setSetting('jellyfin', c);
+  if (jellyfin.isConfigured(c)) jellyfin.sync();
+  res.json(masked());
+});
+
+systemRouter.post('/settings/jellyfin/test', ah(async (req, res) => {
+  const c = mergeJellyfin(req.body || {});
+  if (!c.url || !c.apiKey) throw new HttpError(400, 'Bitte Adresse und API-Schlüssel eintragen');
+  res.json(await jellyfin.testConnection(c));
+}));
+
+systemRouter.put('/settings/igdb', (req, res) => {
+  setSetting('igdb', mergeIgdb(req.body || {}));
+  res.json(masked());
+});
+
+systemRouter.post('/settings/igdb/test', ah(async (req, res) => {
+  const c = mergeIgdb(req.body || {});
+  if (!c.clientId || !c.clientSecret) throw new HttpError(400, 'Bitte Client-ID und Client-Secret eintragen');
+  res.json(await games.testIgdb(c));
+}));
+
+systemRouter.put('/settings/steam', ah(async (req, res) => {
+  const c = await mergeSteam(req.body || {});
+  setSetting('steam', c);
+  // fill the library right away
+  if (c.apiKey && c.steamId) games.syncSteam().catch(() => {});
+  res.json(masked());
+}));
+
+systemRouter.post('/settings/steam/test', ah(async (req, res) => {
+  const c = await mergeSteam(req.body || {});
+  if (!c.apiKey || !c.steamId) throw new HttpError(400, 'Bitte API-Schlüssel und Steam-ID eintragen');
+  res.json({ ...(await games.testSteam(c)), steamId: c.steamId });
+}));
+
+systemRouter.get('/settings/imdb', (req, res) => res.json(media.imdbStatus()));
+systemRouter.post('/settings/imdb/refresh', (req, res) => {
+  media.refreshImdb(true);
+  res.json(media.imdbStatus());
+});
+
+function mergeHa(body) {
+  const old = getSetting('homeassistant', HA_DEFAULTS);
+  return {
+    ...old,
+    url: String(body.url || '').trim(),
+    token: body.token ? String(body.token).trim() : old.token,
+    verifyTls: Boolean(body.verifyTls),
+  };
+}
+
+systemRouter.put('/settings/homeassistant', (req, res) => {
+  setSetting('homeassistant', mergeHa(req.body || {}));
+  haRestart();
+  res.json(masked());
+});
+
+systemRouter.post('/settings/homeassistant/test', ah(async (req, res) => {
+  const c = mergeHa(req.body || {});
+  const [, config] = await Promise.all([ha('/', c), ha('/config', c)]);
+  res.json({ version: config.version, name: config.location_name });
+}));
+
+systemRouter.put('/settings/alerts', (req, res) => {
+  const b = req.body || {};
+  setSetting('alerts', {
+    email: Boolean(b.email),
+    ntfy: Boolean(b.ntfy),
+    serviceDown: Boolean(b.serviceDown),
+    guestDown: Boolean(b.guestDown),
+    proxmoxDown: Boolean(b.proxmoxDown),
+    deviceDown: Boolean(b.deviceDown),
+    diskThreshold: Math.min(Math.max(Number(b.diskThreshold) || 90, 50), 99),
+    warrantyDays: Math.min(Math.max(Number(b.warrantyDays) || 30, 1), 365),
+    certDays: Math.min(Math.max(Number(b.certDays ?? 14) || 0, 0), 90),
+    loginAlerts: Boolean(b.loginAlerts),
+    ipChange: Boolean(b.ipChange),
+    newEpisodes: Boolean(b.newEpisodes),
+    gameReleases: Boolean(b.gameReleases ?? true),
+    financeReminder: Boolean(b.financeReminder),
+    financeReminderDay: Math.min(Math.max(Math.round(Number(b.financeReminderDay ?? 6)), 0), 6),
+    financeReminderHour: Math.min(Math.max(Math.round(Number(b.financeReminderHour ?? 10)), 0), 23),
+    travelReminders: Boolean(b.travelReminders),
+    travelReminderHour: Math.min(Math.max(Math.round(Number(b.travelReminderHour ?? 18)), 0), 23),
+  });
+  res.json(masked());
+});
+
+// ---------- Backup & system info ----------
+
+systemRouter.get('/backup', ah(async (req, res) => {
+  const tmp = path.join(os.tmpdir(), `homelab-${Date.now()}.db`);
+  await db.backup(tmp);
+  const stamp = new Date().toISOString().slice(0, 10);
+  res.download(tmp, `nexus-backup-${stamp}.db`, () => fs.rm(tmp, { force: true }, () => {}));
+}));
+
+systemRouter.get('/system', (req, res) => {
+  let disk = null;
+  try {
+    const st = fs.statfsSync(path.dirname(db.name));
+    disk = { total: st.blocks * st.bsize, free: st.bavail * st.bsize };
+  } catch {}
+  res.json({ disk, version: '1.0.0' });
+});
