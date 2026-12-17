@@ -3,6 +3,8 @@ import { db, getSetting, personalSchema, setSetting } from '../db.js';
 import { mayWrite } from '../access.js';
 import { HttpError, ah, isDate, isoDay, text } from '../util.js';
 import { importImage } from './files.js';
+import { fetchPage } from '../webfetch.js';
+import { ldBlocks, lower, metaOf, stripTags, typeIs } from '../html.js';
 import { bookExpense } from './finance.js';
 import { moduleOn } from '../modules.js';
 
@@ -165,7 +167,7 @@ function parseAmount(s) {
 }
 
 export function parseIngredient(line) {
-  let s = String(line || '').replace(/\s+/g, ' ').trim();
+  let s = String(line || '').slice(0, 500).replace(/\s+/g, ' ').trim();
   if (!s) return null;
   const out = { amount: null, unit: null, name: '', note: null };
   // "Milch x2" / "2x Milch"
@@ -354,94 +356,72 @@ export function recipeFull(id) {
 
 // a broken entity like "&#99999999;" would make String.fromCodePoint throw and the whole import fail
 const codePoint = (n) => (Number.isInteger(n) && n > 0 && n <= 0x10ffff ? String.fromCodePoint(n) : ' ');
-const decode = (s) => String(s ?? '').replace(/<[^>]+>/g, ' ').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#0?39;|&apos;/g, "'")
+const decode = (s, max = 20000) => stripTags(String(s ?? '').slice(0, max), ' ').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#0?39;|&apos;/g, "'")
   .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&#(\d+);/g, (m, n) => codePoint(Number(n))).replace(/&#x([0-9a-f]+);/gi, (m, n) => codePoint(parseInt(n, 16)))
   .replace(/\s+/g, ' ').trim();
 const minutes = (iso) => {
-  const m = String(iso || '').match(/^P(?:(\d+)D)?T?(?:(\d+)H)?(?:(\d+)M)?/i);
+  const m = String(iso || '').slice(0, 60).match(/^P(?:(\d+)D)?T?(?:(\d+)H)?(?:(\d+)M)?/i);
   if (!m) return null;
   const v = (Number(m[1]) || 0) * 1440 + (Number(m[2]) || 0) * 60 + (Number(m[3]) || 0);
   return v || null;
 };
-const isRecipe = (o) => o && (o['@type'] === 'Recipe' || (Array.isArray(o['@type']) && o['@type'].includes('Recipe')));
 
-function findRecipe(node) {
-  if (!node || typeof node !== 'object') return null;
-  if (Array.isArray(node)) { for (const n of node) { const r = findRecipe(n); if (r) return r; } return null; }
-  if (isRecipe(node)) return node;
-  for (const k of ['@graph', 'mainEntity', 'itemListElement']) { const r = findRecipe(node[k]); if (r) return r; }
+function findRecipe(node, depth = 0) {
+  if (!node || typeof node !== 'object' || depth > 12) return null;
+  if (Array.isArray(node)) { for (const n of node) { const r = findRecipe(n, depth + 1); if (r) return r; } return null; }
+  if (typeIs(node, 'Recipe')) return node;
+  for (const k of ['@graph', 'mainEntity', 'itemListElement']) { const r = findRecipe(node[k], depth + 1); if (r) return r; }
   return null;
 }
 
-function stepsOf(ins, out = []) {
-  if (!ins) return out;
+const MAX_STEPS = 80;
+function stepsOf(ins, out = [], depth = 0) {
+  if (!ins || depth > 8 || out.length >= MAX_STEPS) return out;
   if (typeof ins === 'string') {
-    out.push(...ins.replace(/<(br|\/p|\/li|\/div)[^>]*>/gi, '\n').split(/\r?\n+/).map(decode).filter(Boolean));
+    out.push(...ins.slice(0, 100000).replace(/<(?=(?:br|\/p|\/li|\/div)\b)/gi, '\n<').split(/\r?\n/).map((l) => decode(l)).filter(Boolean));
     return out;
   }
-  if (Array.isArray(ins)) { ins.forEach((i) => stepsOf(i, out)); return out; }
+  if (Array.isArray(ins)) { for (const i of ins) { if (out.length >= MAX_STEPS) break; stepsOf(i, out, depth + 1); } return out; }
   if (ins['@type'] === 'HowToSection' || ins.itemListElement) {
     if (ins.name && !/^(zubereitung|anleitung|instructions?|directions?|method)$/i.test(decode(ins.name))) out.push(`## ${decode(ins.name)}`);
-    return stepsOf(ins.itemListElement, out);
+    return stepsOf(ins.itemListElement, out, depth + 1);
   }
   if (ins.text || ins.name) out.push(decode(ins.text || ins.name));
   return out;
 }
 
 export function recipeFromHtml(html, url) {
-  const blocks = [...String(html).matchAll(/<script[^>]+type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)].map((m) => m[1]);
+  const low = lower(html);
   let r = null;
-  for (const b of blocks) {
-    try { r = findRecipe(JSON.parse(b.trim())); } catch { try { r = findRecipe(JSON.parse(b.trim().replace(/[\u0000-\u001f]+/g, ' '))); } catch {} }
-    if (r) break;
-  }
+  for (const block of ldBlocks(html, low)) { r = findRecipe(block); if (r) break; }
   if (!r) throw new HttpError(422, 'Auf der Seite wurde kein Rezept gefunden. Viele Seiten liefern ihre Rezepte maschinenlesbar mit; diese leider nicht – leg es von Hand an.');
   let image = Array.isArray(r.image) ? r.image[0] : r.image;
   image = typeof image === 'string' ? image : image?.url || image?.contentUrl || null;
   // some sites only reference the image by @id; the page preview image is a good fallback
-  if (!image || !/^https?:/.test(image)) image = String(html).match(/<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)["']/i)?.[1]
-    || String(html).match(/<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:image["']/i)?.[1] || null;
+  if (!image || !/^https?:/.test(image)) image = metaOf(html, low)['og:image'] || null;
   const yieldText = Array.isArray(r.recipeYield) ? r.recipeYield.find((y) => /\d/.test(String(y))) ?? r.recipeYield[0] : r.recipeYield;
-  const servings = Number(String(yieldText ?? '').match(/\d+(?:[.,]\d+)?/)?.[0]?.replace(',', '.')) || 1;
+  const servings = Number(String(yieldText ?? '').slice(0, 100).match(/\d+(?:[.,]\d+)?/)?.[0]?.replace(',', '.')) || 1;
   const tags = [
-    ...String(Array.isArray(r.keywords) ? r.keywords.join(',') : r.keywords || '').split(','),
-    ...[r.recipeCategory, r.recipeCuisine].flat(),
+    ...String(Array.isArray(r.keywords) ? r.keywords.slice(0, 50).join(',') : r.keywords || '').slice(0, 3000).split(','),
+    ...[r.recipeCategory, r.recipeCuisine].flat().slice(0, 50),
   ].map((t) => decode(t)).filter((t) => t && t.length <= 30);
   const total = minutes(r.totalTime);
   const prep = minutes(r.prepTime);
   const cook = minutes(r.cookTime) ?? (total && prep ? total - prep : null);
-  const ingredients = (Array.isArray(r.recipeIngredient) ? r.recipeIngredient : Array.isArray(r.ingredients) ? r.ingredients : [])
+  const ingredients = (Array.isArray(r.recipeIngredient) ? r.recipeIngredient : Array.isArray(r.ingredients) ? r.ingredients : []).slice(0, 200)
     .map((i) => parseIngredient(decode(i))).filter(Boolean);
   return {
     title: decode(r.name).slice(0, 200) || 'Rezept',
     description: decode(r.description).slice(0, 2000) || null,
-    image: image ? decode(image) : null,
+    image: image ? decode(image, 2000) : null,
     servings,
     prep_min: prep ?? (total && !cook ? total : null),
     cook_min: cook,
     source_url: url,
     tags: [...new Set(tags.map((t) => t.toLowerCase()))].slice(0, 8),
-    steps: stepsOf(r.recipeInstructions).slice(0, 80),
+    steps: stepsOf(r.recipeInstructions).slice(0, MAX_STEPS),
     ingredients,
   };
-}
-
-async function fetchPage(raw) {
-  let url;
-  try { url = new URL(String(raw || '').trim()); } catch { throw new HttpError(400, 'Ungültige Adresse'); }
-  if (!['http:', 'https:'].includes(url.protocol)) throw new HttpError(400, 'Nur http- und https-Adressen');
-  let r;
-  try {
-    r = await fetch(url, {
-      headers: { 'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36', Accept: 'text/html,application/xhtml+xml', 'Accept-Language': 'de-DE,de;q=0.9' },
-      redirect: 'follow', signal: AbortSignal.timeout(15000),
-    });
-  } catch (e) { throw new HttpError(502, `Seite nicht erreichbar (${e.cause?.code || e.name})`); }
-  if (!r.ok) throw new HttpError(502, `Die Seite antwortet mit ${r.status}`);
-  const chunks = [];
-  let size = 0;
-  for await (const c of r.body) { size += c.length; if (size > 5 * 1024 * 1024) break; chunks.push(c); }
-  return { html: Buffer.concat(chunks).toString('utf8'), url: r.url || url.href };
 }
 
 // ---------- shopping ----------
@@ -595,7 +575,7 @@ foodRouter.delete('/food/recipes/:id', (req, res) => {
 
 // parses a recipe page without saving; the editor shows the result for review
 foodRouter.post('/food/recipes/import', ah(async (req, res) => {
-  const { html, url } = await fetchPage(req.body?.url);
+  const { html, url } = await fetchPage(req.body?.url, { maxBytes: 5 * 1024 * 1024, blocked: 'leg das Rezept von Hand an' });
   res.json(recipeFromHtml(html, url));
 }));
 

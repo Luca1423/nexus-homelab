@@ -1,6 +1,7 @@
 import express from 'express';
 import { allUsers, db, runAs } from '../db.js';
 import { HttpError, toDb } from '../util.js';
+import { dropElements, stripTags } from '../html.js';
 import { checkService, hourlyBuckets } from '../monitor.js';
 import { maintenanceInfo, normalizeWindows, inMaintenance } from '../maintenance.js';
 import { serviceNodeWindow } from '../pvemaint.js';
@@ -279,7 +280,7 @@ crud('/services', 'services', SERVICE_FIELDS, {
 
 // plain text of a doc for previews and word counts
 function docText(html) {
-  return String(html || '').replace(/<(style|script)[^>]*>[\s\S]*?<\/\1>/gi, ' ').replace(/<[^>]+>/g, ' ')
+  return stripTags(dropElements(dropElements(html, 'style'), 'script'), ' ')
     .replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'")
     .replace(/\s+/g, ' ').trim();
 }

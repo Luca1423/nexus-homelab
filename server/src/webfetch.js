@@ -1,12 +1,15 @@
-import dns from 'node:dns/promises';
+import dns from 'node:dns';
 import net from 'node:net';
+import { Agent, fetch } from 'undici';
 import { HttpError } from './util.js';
 
-// Fetching pages the user pastes (shop links): only public addresses, every redirect checked again,
-// size-capped. Keeps a pasted link from making the server talk to the router, Proxmox or other LAN services.
+// Fetching addresses that a person typed or pasted (shops, recipes, pictures): only from the internet, size-capped, every
+// redirect checked again. Keeps a link from making the server talk to the router, Proxmox or other devices at home.
 // WEBFETCH_ALLOW_PRIVATE=1 lifts the address check for local tests with a mock shop.
 
 const UA = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36';
+const allowPrivate = () => process.env.WEBFETCH_ALLOW_PRIVATE === '1';
+const PRIVATE = 'Adressen im Heimnetz ruft Nexus nicht ab';
 
 function privateV4(ip) {
   const [a, b] = ip.split('.').map(Number);
@@ -20,101 +23,108 @@ export function isPrivateIp(ip) {
   if (v === '::' || v === '::1') return true;
   const mapped = v.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
   if (mapped) return privateV4(mapped[1]);
-  // ::ffff:7f00:1 and other v4-in-v6 forms, unique-local, link-local, multicast, NAT64, documentation
-  return v.startsWith('::ffff:') || /^(fc|fd|fe[89ab]|ff)/.test(v) || v.startsWith('64:ff9b:') || v.startsWith('2001:db8:') || v.startsWith('::');
+  // ::ffff:7f00:1 and other v4-in-v6 forms, unique-local, link-local, multicast, NAT64, documentation, 6to4 and Teredo
+  return v.startsWith('::') || /^(fc|fd|fe[89a-f]|ff)/.test(v) || v.startsWith('64:ff9b:') || v.startsWith('2001:db8:')
+    || v.startsWith('2002:') || /^2001:0{0,4}:/.test(v);
 }
 
-export async function publicUrl(raw) {
+// The check sits where the connection is made, on the very address that is used. Looking the name up beforehand is not
+// enough: the next lookup could return another address.
+const publicOnly = new Agent({
+  connect: {
+    lookup(host, options, done) {
+      dns.lookup(host, { ...options, all: true }, (err, list) => {
+        if (err) return done(err);
+        if (!list.length || (!allowPrivate() && list.some((a) => isPrivateIp(a.address)))) return done(Object.assign(new Error(PRIVATE), { code: 'EPRIVATE' }));
+        return options.all ? done(null, list) : done(null, list[0].address, list[0].family);
+      });
+    },
+  },
+});
+
+function parse(raw, base) {
   let url;
-  try { url = new URL(String(raw || '').trim()); } catch { throw new HttpError(400, 'Ungültige Adresse'); }
+  try { url = new URL(String(raw || '').trim(), base); } catch { throw new HttpError(400, 'Ungültige Adresse'); }
   if (!['http:', 'https:'].includes(url.protocol)) throw new HttpError(400, 'Nur http- und https-Adressen');
   if (url.username || url.password) throw new HttpError(400, 'Adressen mit Zugangsdaten werden nicht abgerufen');
-  if (process.env.WEBFETCH_ALLOW_PRIVATE === '1') return url;
+  // an address without a name is never looked up
   const host = url.hostname.replace(/^\[|\]$/g, '');
-  let addresses;
-  if (net.isIP(host)) addresses = [host];
-  else {
-    try { addresses = (await dns.lookup(host, { all: true, verbatim: true })).map((a) => a.address); } catch { throw new HttpError(502, `${host} wurde nicht gefunden`); }
-  }
-  if (!addresses.length || addresses.some(isPrivateIp)) throw new HttpError(400, 'Adressen im Heimnetz werden nicht abgerufen');
+  if (net.isIP(host) && !allowPrivate() && isPrivateIp(host)) throw privateError();
   return url;
 }
 
+const privateError = () => Object.assign(new HttpError(400, PRIVATE), { privateAddress: true });
+function failed(e, url) {
+  if (e instanceof HttpError) return e;
+  const code = e.cause?.code || e.code;
+  if (code === 'EPRIVATE') return privateError();
+  if (code === 'ENOTFOUND' || code === 'EAI_AGAIN') return new HttpError(502, `${url.hostname} wurde nicht gefunden`);
+  return new HttpError(502, e.name === 'TimeoutError' ? `${url.hostname} hat nicht rechtzeitig geantwortet` : `${url.hostname} ist nicht erreichbar (${typeof code === 'string' ? code : e.name})`);
+}
+
+/** one request to a public address, redirects are not followed */
+export async function publicFetch(raw, init = {}) {
+  const url = parse(raw);
+  try { return await fetch(url, { ...init, redirect: 'manual', dispatcher: publicOnly }); } catch (e) { throw failed(e, url); }
+}
+
+// follows up to five redirects and hands the answer to `read`; the timeout covers everything together
+async function get(raw, headers, timeout, read) {
+  let url = parse(raw);
+  const signal = AbortSignal.timeout(timeout);
+  for (let hop = 0; hop < 6; hop++) {
+    const res = await publicFetch(url.href, { headers: { 'User-Agent': UA, ...headers }, signal });
+    const location = res.headers.get('location');
+    if (res.status >= 300 && res.status < 400 && location) {
+      res.body?.cancel().catch(() => {});
+      url = parse(location, url);
+      continue;
+    }
+    try {
+      return await read(res, url);
+    } catch (e) {
+      res.body?.cancel().catch(() => {});
+      throw failed(e, url);
+    }
+  }
+  throw new HttpError(502, 'Zu viele Weiterleitungen');
+}
+
+// → Buffer; stops at maxBytes
 async function readCapped(res, maxBytes) {
   const chunks = [];
   let size = 0;
-  for await (const c of res.body) {
-    size += c.length;
-    chunks.push(c);
-    if (size >= maxBytes) break;
-  }
-  const buf = Buffer.concat(chunks).subarray(0, maxBytes);
-  const charset = (res.headers.get('content-type') || '').match(/charset=["']?([\w-]+)/i)?.[1]?.toLowerCase();
-  try { return new TextDecoder(charset && charset !== 'utf8' ? charset : 'utf-8').decode(buf); } catch { return buf.toString('utf8'); }
-}
-
-// → { html, url (after redirects), status }
-export async function fetchPage(raw, { maxBytes = 3 * 1024 * 1024, timeout = 15000 } = {}) {
-  let url = await publicUrl(raw);
-  const signal = AbortSignal.timeout(timeout);
-  for (let hop = 0; hop < 6; hop++) {
-    let res;
-    try {
-      res = await fetch(url, {
-        headers: { 'User-Agent': UA, Accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.5', 'Accept-Language': 'de-DE,de;q=0.9,en;q=0.6' },
-        redirect: 'manual', signal,
-      });
-    } catch (e) {
-      throw new HttpError(502, e.name === 'TimeoutError' ? 'Die Seite hat nicht rechtzeitig geantwortet' : `Seite nicht erreichbar (${e.cause?.code || e.name})`);
-    }
-    const location = res.headers.get('location');
-    if (res.status >= 300 && res.status < 400 && location) {
-      res.body?.cancel().catch(() => {});
-      url = await publicUrl(new URL(location, url).href);
-      continue;
-    }
-    if (!res.ok) {
-      res.body?.cancel().catch(() => {});
-      throw new HttpError(502, res.status === 403 || res.status === 503 ? `Der Shop lässt keine automatischen Abrufe zu (${res.status}) – trag Titel und Preis von Hand ein` : `Die Seite antwortet mit ${res.status}`);
-    }
-    return { html: await readCapped(res, maxBytes), url: url.href, status: res.status };
-  }
-  throw new HttpError(502, 'Zu viele Weiterleitungen');
-}
-
-// → Buffer; same address checks on every redirect hop, fails when the file is bigger than maxBytes
-export async function fetchBinary(raw, { maxBytes = 20 * 1024 * 1024, timeout = 30000, headers = {} } = {}) {
-  let url = await publicUrl(raw);
-  const signal = AbortSignal.timeout(timeout);
-  for (let hop = 0; hop < 6; hop++) {
-    let res;
-    try {
-      res = await fetch(url, { headers: { 'User-Agent': UA, ...headers }, redirect: 'manual', signal });
-    } catch (e) {
-      throw new HttpError(502, e.name === 'TimeoutError' ? 'Zeitüberschreitung beim Herunterladen' : `Nicht erreichbar (${e.cause?.code || e.name})`);
-    }
-    const location = res.headers.get('location');
-    if (res.status >= 300 && res.status < 400 && location) {
-      res.body?.cancel().catch(() => {});
-      url = await publicUrl(new URL(location, url).href);
-      continue;
-    }
-    if (!res.ok) {
-      res.body?.cancel().catch(() => {});
-      throw new HttpError(502, `Download fehlgeschlagen (${res.status})`);
-    }
-    if (Number(res.headers.get('content-length')) > maxBytes) {
-      res.body?.cancel().catch(() => {});
-      throw new HttpError(502, 'Die Datei ist zu groß');
-    }
-    const chunks = [];
-    let size = 0;
+  if (res.body) {
     for await (const c of res.body) {
       size += c.length;
-      if (size > maxBytes) throw new HttpError(502, 'Die Datei ist zu groß');
       chunks.push(c);
+      if (size > maxBytes) break;
     }
-    return Buffer.concat(chunks);
   }
-  throw new HttpError(502, 'Zu viele Weiterleitungen');
+  return { buffer: Buffer.concat(chunks), tooBig: size > maxBytes };
+}
+
+/** → { html, url (after redirects), status }; `blocked` says what to do when a site refuses automatic requests */
+export function fetchPage(raw, { maxBytes = 3 * 1024 * 1024, timeout = 15000, blocked = 'trag es von Hand ein' } = {}) {
+  return get(raw, { Accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.5', 'Accept-Language': 'de-DE,de;q=0.9,en;q=0.6' }, timeout, async (res, url) => {
+    if (!res.ok) throw new HttpError(502, res.status === 403 || res.status === 503 ? `Die Seite lässt keine automatischen Abrufe zu (${res.status}) – ${blocked}` : `Die Seite antwortet mit ${res.status}`);
+    const buf = (await readCapped(res, maxBytes)).buffer.subarray(0, maxBytes);
+    const charset = (res.headers.get('content-type') || '').match(/charset=["']?([\w-]+)/i)?.[1]?.toLowerCase();
+    let html;
+    try { html = new TextDecoder(charset && charset !== 'utf8' ? charset : 'utf-8').decode(buf); } catch { html = buf.toString('utf8'); }
+    return { html, url: url.href, status: res.status };
+  });
+}
+
+/** → { buffer, type } of a picture; `types` are the content types that are accepted (without: any) */
+export function fetchFile(raw, { types, maxBytes, timeout = 15000, headers = {}, wrongType, tooBig }) {
+  return get(raw, { Accept: 'image/*', ...headers }, timeout, async (res) => {
+    if (!res.ok) throw new HttpError(502, `Die Adresse antwortet mit ${res.status}`);
+    const type = (res.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+    if (types && !types.includes(type)) throw new HttpError(400, wrongType);
+    if (Number(res.headers.get('content-length')) > maxBytes) throw new HttpError(400, tooBig);
+    const r = await readCapped(res, maxBytes);
+    if (r.tooBig) throw new HttpError(400, tooBig);
+    return { buffer: r.buffer, type };
+  });
 }

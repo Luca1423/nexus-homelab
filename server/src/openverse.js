@@ -1,5 +1,5 @@
 import { HttpError } from './util.js';
-import { fetchBinary } from './webfetch.js';
+import { fetchFile } from './webfetch.js';
 
 // Openverse (openverse.org): openly licensed photos from Flickr, Wikimedia Commons and others, no API key.
 // Anonymous use allows roughly 20 requests per minute and 200 per day; preview images do not count.
@@ -78,7 +78,7 @@ export async function download(id) {
   if (!UUID.test(String(id || ''))) throw new HttpError(400, 'Ungültiges Foto');
   const x = await call(`/images/${id}/`);
   if (!x.url) throw new HttpError(502, 'Für dieses Foto gibt es keine Bildadresse');
-  const buffer = await fetchBinary(sizedUrl(x), { headers: { 'User-Agent': UA, Accept: 'image/*' } });
+  const { buffer } = await fetchFile(sizedUrl(x), { headers: { 'User-Agent': UA }, maxBytes: 20 * 1024 * 1024, timeout: 30000, tooBig: 'Das Foto ist zu groß' });
   const ext = imageType(buffer);
   if (!ext) throw new HttpError(502, 'Die Quelle hat kein Bild geliefert');
   return {

@@ -5,6 +5,7 @@ import express from 'express';
 import multer from 'multer';
 import { IMAGES_DIR, SHARED_FILES_DIR, SHARED_FOLDER, filesRoot, keepUser, runAs } from '../db.js';
 import { HttpError, ah } from '../util.js';
+import { fetchFile } from '../webfetch.js';
 
 export const filesRouter = express.Router();
 
@@ -175,32 +176,15 @@ filesRouter.post('/images', keepUser(imageUpload.single('file')), (req, res) => 
   res.json({ url: `/api/images/${req.file.filename}` });
 });
 
-// copy an image from the web so it keeps working when the original goes away
-const MAX_IMPORT = 15 * 1024 * 1024;
-
+// copy an image from the web so it keeps working when the original goes away; only from the internet (webfetch.js)
 export async function importImage(raw) {
-  let url;
-  try { url = new URL(String(raw || '').trim()); } catch { throw new HttpError(400, 'Ungültige Bild-URL'); }
-  if (!['http:', 'https:'].includes(url.protocol)) throw new HttpError(400, 'Nur http- und https-Adressen sind erlaubt');
-  let r;
-  try {
-    r = await fetch(url, { headers: { 'User-Agent': 'HomelabPortal/1.0', Accept: 'image/*' }, signal: AbortSignal.timeout(15000) });
-  } catch (e) {
-    throw new HttpError(502, `Bild konnte nicht geladen werden (${e.cause?.code || e.name})`);
-  }
-  if (!r.ok) throw new HttpError(502, `Bild konnte nicht geladen werden (HTTP ${r.status})`);
-  const type = (r.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
-  if (!IMAGE_EXT[type]) throw new HttpError(400, 'Die Adresse liefert kein Bild (PNG, JPG, GIF, WebP, SVG). Kopiere die Bildadresse, nicht die Seitenadresse.');
-  if (Number(r.headers.get('content-length')) > MAX_IMPORT) throw new HttpError(400, 'Das Bild ist größer als 15 MB');
-  const chunks = [];
-  let size = 0;
-  for await (const chunk of r.body) {
-    size += chunk.length;
-    if (size > MAX_IMPORT) throw new HttpError(400, 'Das Bild ist größer als 15 MB');
-    chunks.push(chunk);
-  }
+  const { buffer, type } = await fetchFile(raw, {
+    types: Object.keys(IMAGE_EXT), maxBytes: 15 * 1024 * 1024,
+    wrongType: 'Die Adresse liefert kein Bild (PNG, JPG, GIF, WebP, SVG). Kopiere die Bildadresse, nicht die Seitenadresse.',
+    tooBig: 'Das Bild ist größer als 15 MB',
+  }).catch((e) => { throw e.privateAddress ? new HttpError(400, 'Bilder aus dem Heimnetz ruft Nexus nicht ab. Lade die Datei stattdessen hoch.') : e; });
   const name = crypto.randomBytes(12).toString('hex') + IMAGE_EXT[type];
-  fs.writeFileSync(path.join(IMAGES_DIR, name), Buffer.concat(chunks));
+  fs.writeFileSync(path.join(IMAGES_DIR, name), buffer);
   return `/api/images/${name}`;
 }
 

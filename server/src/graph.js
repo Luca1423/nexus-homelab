@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { db, filesRoot, getSetting, SHARED_FILES_DIR, SHARED_FOLDER } from './db.js';
+import { stripTags } from './html.js';
 import { isConfigured, overview } from './proxmox.js';
 import { moduleOn, urlFilter } from './modules.js';
 
@@ -28,7 +29,7 @@ const isIp = (h) => /^(?:\d{1,3}\.){3}\d{1,3}$/.test(h);
 const shortName = (h) => String(h || '').toLowerCase().split('.')[0];
 
 function docText(html) {
-  return String(html || '').replace(/<[^>]+>/g, ' ').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim();
+  return stripTags(html, ' ').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim();
 }
 
 function escapeRe(s) {
@@ -134,7 +135,7 @@ export async function entities() {
     });
   }
   for (const j of fin('SELECT date, title, content, work, work_content FROM journal_entries')) {
-    const strip = (h) => String(h || '').replace(/<[^>]+>/g, ' ').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim();
+    const strip = (h) => stripTags(h, ' ').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim();
     const day = new Date(`${j.date}T00:00:00`).toLocaleDateString('de-DE', { weekday: 'short', day: '2-digit', month: '2-digit', year: 'numeric' });
     const body = [strip(j.content), j.work ? strip(j.work_content) : ''].filter(Boolean).join(' ');
     add({

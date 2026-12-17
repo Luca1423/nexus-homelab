@@ -2,6 +2,13 @@
 
 Nexus liest diese Datei für den Hinweis „Update verfügbar“. Neue Versionen kommen nach oben, jede Änderung ist ein Punkt.
 
+## 1.5.1 – 17.12.2026
+
+- Sicherheit: Rezept-Import und Bilder per Link rufen keine Adressen im Heimnetz mehr ab, auch nicht über Weiterleitungen. Bilder von eigenen Geräten lädst du stattdessen als Datei hoch.
+- Sicherheit: Eine präparierte Seite im Rezept-Import kann Nexus nicht mehr für alle blockieren.
+- Sicherheit: Einen ntfy-Server im Heimnetz können Benutzer ohne Admin-Rechte nur eintragen, wenn ihn auch ein Admin benutzt.
+- App 1.12.0: Die Android-App findet Updates auch im Ordner „Gemeinsam“ und damit für alle Benutzer. Dafür muss sie einmal neu gebaut werden.
+
 ## 1.5.0 – 17.12.2026
 
 - Mehrere Benutzer: Unter Einstellungen → Benutzer legst du Konten an und stellst für jedes pro Modul ein, ob jemand es gar nicht sieht, nur ansehen oder auch bearbeiten darf.

@@ -4,7 +4,8 @@ import { mayWrite } from '../access.js';
 import { HttpError, ah, isDate, isoDay, text } from '../util.js';
 import { sendNtfy } from '../ntfy.js';
 import { sendMail } from '../mailer.js';
-import { fetchPage, publicUrl } from '../webfetch.js';
+import { fetchPage } from '../webfetch.js';
+import { attrs, ldBlocks, lower, metaOf, typeIs } from '../html.js';
 import { importImage } from './files.js';
 import { bookExpense } from './finance.js';
 import { moduleJob } from '../modules.js';
@@ -95,7 +96,7 @@ export function priceOf(v) {
   return Number.isFinite(n) && n > 0 && n < 1e7 ? round(n) : null;
 }
 
-// ---------- reading a product page (linear scans only; pages can be megabytes) ----------
+// ---------- reading a product page (see html.js: linear scans only, pages can be megabytes) ----------
 
 const ENTITIES = { amp: '&', quot: '"', apos: "'", lt: '<', gt: '>', nbsp: ' ', euro: '€', auml: 'ä', ouml: 'ö', uuml: 'ü', Auml: 'Ä', Ouml: 'Ö', Uuml: 'Ü', szlig: 'ß', ndash: '–', mdash: '—', reg: '®', trade: '™' };
 const codePoint = (n) => (Number.isInteger(n) && n > 0 && n <= 0x10ffff ? String.fromCodePoint(n) : ' ');
@@ -103,73 +104,6 @@ const clean = (s, max = 300) => String(s ?? '').slice(0, max * 2)
   .replace(/&(#x[0-9a-f]{1,6}|#\d{1,7}|[a-z]{2,8});/gi, (m, e) => (e[0] === '#' ? codePoint(e[1] === 'x' || e[1] === 'X' ? parseInt(e.slice(2), 16) : Number(e.slice(1))) : ENTITIES[e] ?? m))
   .replace(/\s+/g, ' ').trim().slice(0, max);
 
-// attributes of one tag, scanned by hand: a regex here can backtrack badly on odd markup
-const SPACE = new Set([' ', '\t', '\n', '\r', '\f']);
-function attrs(tag) {
-  const out = {};
-  const s = tag.slice(0, 3000);
-  const n = s.length;
-  let i = 1;
-  while (i < n && !SPACE.has(s[i]) && s[i] !== '>') i++;
-  while (i < n) {
-    while (i < n && (SPACE.has(s[i]) || s[i] === '/')) i++;
-    let j = i;
-    while (j < n && !SPACE.has(s[j]) && s[j] !== '=' && s[j] !== '>' && s[j] !== '/') j++;
-    if (j === i) { i++; continue; }
-    const name = s.slice(i, j).toLowerCase();
-    i = j;
-    while (i < n && SPACE.has(s[i])) i++;
-    if (s[i] !== '=') { if (!(name in out)) out[name] = ''; continue; }
-    i++;
-    while (i < n && SPACE.has(s[i])) i++;
-    let val;
-    if (s[i] === '"' || s[i] === "'") {
-      const close = s.indexOf(s[i], i + 1);
-      const end = close < 0 ? n : close;
-      val = s.slice(i + 1, end);
-      i = end + 1;
-    } else {
-      let e = i;
-      while (e < n && !SPACE.has(s[e]) && s[e] !== '>') e++;
-      val = s.slice(i, e);
-      i = e;
-    }
-    if (!(name in out)) out[name] = val;
-  }
-  return out;
-}
-
-function tagsNamed(html, low, name, limit = 600) {
-  const out = [];
-  let i = 0;
-  while (out.length < limit) {
-    const start = low.indexOf(`<${name}`, i);
-    if (start < 0) break;
-    const end = low.indexOf('>', start);
-    if (end < 0) break;
-    out.push({ start, end, tag: html.slice(start, Math.min(end + 1, start + 3000)) });
-    i = end + 1;
-  }
-  return out;
-}
-
-function ldBlocks(html, low) {
-  const out = [];
-  for (const s of tagsNamed(html, low, 'script', 300)) {
-    if (!/ld\+json/i.test(s.tag)) continue;
-    const close = low.indexOf('</script', s.end);
-    if (close < 0) break;
-    const raw = html.slice(s.end + 1, close).trim();
-    try { out.push(JSON.parse(raw)); } catch { try { out.push(JSON.parse(raw.replace(/[\u0000-\u001f]+/g, ' '))); } catch {} }
-    if (out.length >= 30) break;
-  }
-  return out;
-}
-
-const typeIs = (o, ...types) => {
-  const t = o?.['@type'];
-  return (Array.isArray(t) ? t : [t]).some((x) => types.includes(String(x || '').replace(/^.*[/#]/, '')));
-};
 function findProduct(node, depth = 0) {
   if (!node || typeof node !== 'object' || depth > 8) return null;
   if (Array.isArray(node)) { for (const n of node.slice(0, 200)) { const r = findProduct(n, depth + 1); if (r) return r; } return null; }
@@ -194,13 +128,8 @@ const firstImage = (img) => {
 };
 
 export function productFromHtml(html, pageUrl) {
-  const low = html.toLowerCase();
-  const meta = {};
-  for (const { tag } of tagsNamed(html, low, 'meta')) {
-    const a = attrs(tag);
-    const k = (a.property || a.name || a.itemprop || '').toLowerCase();
-    if (k && a.content != null && !(k in meta)) meta[k] = a.content;
-  }
+  const low = lower(html);
+  const meta = metaOf(html, low);
   let product = null;
   for (const block of ldBlocks(html, low)) { product = findProduct(block); if (product) break; }
   let offer = product ? offerPrice(product.offers) || offerPrice(product.hasVariant?.[0]?.offers) : null;
@@ -248,14 +177,14 @@ export function productFromHtml(html, pageUrl) {
 }
 
 async function preview(url) {
-  const page = await fetchPage(url);
+  const page = await fetchPage(url, { blocked: 'trag Titel und Preis von Hand ein' });
   return productFromHtml(page.html, page.url);
 }
 
 // remote images are copied so the card still shows them when the shop changes its links
 async function localImage(image) {
   if (!image || image.startsWith('/api/images/')) return image;
-  try { await publicUrl(image); return await importImage(image); } catch { return /^https:\/\/\S+$/.test(image) ? image.slice(0, 1000) : null; }
+  try { return await importImage(image); } catch { return /^https:\/\/\S+$/.test(image) ? image.slice(0, 1000) : null; }
 }
 
 // ---------- rows ----------
