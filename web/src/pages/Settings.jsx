@@ -431,7 +431,7 @@ function AppSettings() {
   if (!supported || !st) {
     return (
       <SetCard title="App aktualisieren"
-        description={<>Diese Einstellungen gibt es ab Version 1.9.0 der Nexus-App. Das Update bietet die App beim nächsten Start an, die Datei liegt auch unter <Link to="/files">Dateien</Link>. Bis dahin findest du App-Sperre und Server auf der Startseite der App (Zurück-Taste).</>} />
+        description={<>Diese Einstellungen gibt es ab Version 1.9.0 der Nexus-App. Das Update bietet die App beim nächsten Start an, die Datei liegt auch unter <Link to="/files/Gemeinsam">Dateien → Gemeinsam</Link>. Bis dahin findest du App-Sperre und Server auf der Startseite der App (Zurück-Taste).</>} />
     );
   }
 
@@ -469,7 +469,7 @@ function AppSettings() {
         </SetRow>
       </SetCard>
       <SetCard title="Über die App" nav="Version">
-        <SetRow title="Version" description="Updates bietet die App von selbst an, sobald eine neue Version unter Dateien liegt.">
+        <SetRow title="Version" description="Updates bietet die App von selbst an, sobald eine neue Version unter Dateien → Gemeinsam liegt. Dafür braucht das Konto das Recht, Dateien zu sehen.">
           <span className="badge">{st.version}</span>
         </SetRow>
       </SetCard>

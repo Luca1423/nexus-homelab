@@ -30,10 +30,11 @@ docker run --rm -u "$(id -u):$(id -g)" \
 cp android/app/build/outputs/apk/release/app-release.apk dist/homelab.apk
 echo "Fertig: $(pwd)/dist/homelab.apk ($VERSION)"
 
-# publish in the portal's "Dateien" root as homelab-<version>.apk; the app looks for that name to offer updates
-FILES=../data/files
-if [ -d "$FILES" ]; then
+# publish in the portal as homelab-<version>.apk; the app looks for that name to offer updates.
+# data/shared is the folder "Gemeinsam" everybody sees, data/files belongs to the first account: apps before 1.12.0 only look there
+for FILES in ../data/shared ../data/files; do
+  [ -d "$FILES" ] || continue
   find "$FILES" -maxdepth 1 -type f \( -name 'homelab.apk' -o -name 'homelab-*.*.*.apk' \) ! -name "homelab-$VERSION.apk" -delete
   cp dist/homelab.apk "$FILES/homelab-$VERSION.apk"
-  echo "Im Portal unter Dateien: homelab-$VERSION.apk"
-fi
+  echo "Im Portal abgelegt: $FILES/homelab-$VERSION.apk"
+done

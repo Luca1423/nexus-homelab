@@ -610,7 +610,10 @@ public class PortalPlugin extends Plugin {
         }
     }
 
-    // ---- updates: build.sh puts homelab-<version>.apk into the portal's "Dateien" root ----
+    // ---- updates: build.sh puts homelab-<version>.apk into the portal's common folder "Gemeinsam" ----
+
+    // "" = the person's own files, where it was before there were several accounts
+    private static final String[] UPDATE_FOLDERS = { "", "Gemeinsam" };
 
     private static final Pattern APK_NAME = Pattern.compile("^homelab-(\\d+)\\.(\\d+)\\.(\\d+)\\.apk$");
 
@@ -619,48 +622,64 @@ public class PortalPlugin extends Plugin {
         return m.find() ? Integer.parseInt(m.group(1)) * 10000 + Integer.parseInt(m.group(2)) * 100 + Integer.parseInt(m.group(3)) : 0;
     }
 
+    /** the entries of a folder under Dateien, or null if the portal does not give them out */
+    private JSONArray listFiles(String server, String folder) throws Exception {
+        HttpURLConnection conn = (HttpURLConnection) new URL(server + "/api/files?path=" + Uri.encode(folder)).openConnection();
+        try {
+            conn.setConnectTimeout(5000);
+            conn.setReadTimeout(5000);
+            String cookies = CookieManager.getInstance().getCookie(server);
+            if (cookies != null) conn.setRequestProperty("Cookie", cookies);
+            int status = conn.getResponseCode();
+            if (status == 403) updateChecked = true; // logged in, but without the right to see files
+            if (status != 200) return null;
+            java.io.ByteArrayOutputStream body = new java.io.ByteArrayOutputStream();
+            try (java.io.InputStream in = conn.getInputStream()) {
+                byte[] buf = new byte[8192];
+                for (int n; (n = in.read(buf)) > 0; ) body.write(buf, 0, n);
+            }
+            return new JSONArray(body.toString(StandardCharsets.UTF_8.name()));
+        } finally {
+            conn.disconnect();
+        }
+    }
+
     private void checkForUpdate() {
         String server = savedServer();
         new Thread(() -> {
-            HttpURLConnection conn = null;
             try {
-                conn = (HttpURLConnection) new URL(server + "/api/files?path=").openConnection();
-                conn.setConnectTimeout(5000);
-                conn.setReadTimeout(5000);
-                String cookies = CookieManager.getInstance().getCookie(server);
-                if (cookies != null) conn.setRequestProperty("Cookie", cookies);
-                if (conn.getResponseCode() != 200) return; // not logged in yet: try again on the next page load
-                updateChecked = true;
-                java.io.ByteArrayOutputStream body = new java.io.ByteArrayOutputStream();
-                try (java.io.InputStream in = conn.getInputStream()) {
-                    byte[] buf = new byte[8192];
-                    for (int n; (n = in.read(buf)) > 0; ) body.write(buf, 0, n);
-                }
-                JSONArray entries = new JSONArray(body.toString(StandardCharsets.UTF_8.name()));
                 String installed = getContext().getPackageManager().getPackageInfo(getContext().getPackageName(), 0).versionName;
                 String best = null;
                 int bestCode = versionCode(installed);
-                for (int i = 0; i < entries.length(); i++) {
-                    JSONObject e = entries.getJSONObject(i);
-                    if (e.optBoolean("dir")) continue;
-                    Matcher m = APK_NAME.matcher(e.optString("name"));
-                    if (!m.matches()) continue;
-                    int code = versionCode(m.group(1) + "." + m.group(2) + "." + m.group(3));
-                    if (code > bestCode) {
-                        bestCode = code;
-                        best = e.getString("name");
+                String bestVersion = null;
+                for (String folder : UPDATE_FOLDERS) {
+                    JSONArray entries = listFiles(server, folder);
+                    if (entries == null) {
+                        if (folder.isEmpty()) return; // not logged in yet: try again on the next page load
+                        continue; // a portal without the common folder
+                    }
+                    updateChecked = true;
+                    for (int i = 0; i < entries.length(); i++) {
+                        JSONObject e = entries.getJSONObject(i);
+                        if (e.optBoolean("dir")) continue;
+                        Matcher m = APK_NAME.matcher(e.optString("name"));
+                        if (!m.matches()) continue;
+                        String v = m.group(1) + "." + m.group(2) + "." + m.group(3);
+                        if (versionCode(v) > bestCode) {
+                            bestCode = versionCode(v);
+                            bestVersion = v;
+                            best = (folder.isEmpty() ? "" : folder + "/") + e.getString("name");
+                        }
                     }
                 }
                 if (best == null) return;
                 String file = best;
-                String version = file.substring("homelab-".length(), file.length() - ".apk".length());
+                String version = bestVersion;
                 bridge.executeOnMainThread(() -> {
                     if (getActivity() instanceof MainActivity) ((MainActivity) getActivity()).offerUpdate(version, installed, () -> installUpdate(server, file));
                 });
             } catch (Exception e) {
                 Logger.warn(TAG, "update check failed: " + e);
-            } finally {
-                if (conn != null) conn.disconnect();
             }
         }).start();
     }
