@@ -249,7 +249,7 @@ export async function nodeHardware(nodeParam) {
     boot: status['boot-info'] || null,
     kernel: status.kversion,
     disks: disks.map((d) => ({
-      devpath: d.devpath, model: d.model, serial: d.serial, size: d.size, type: d.type, health: d.health,
+      devpath: d.devpath, by_id_link: d.by_id_link || null, model: d.model, serial: d.serial, size: d.size, type: d.type, health: d.health,
       wearout: Number.isFinite(Number(d.wearout)) ? Number(d.wearout) : null, used: d.used || null, rpm: d.rpm,
     })),
     zfs: zfs.map((z) => ({ name: z.name, size: z.size, alloc: z.alloc, free: z.free, frag: z.frag, health: z.health, dedup: z.dedup })),

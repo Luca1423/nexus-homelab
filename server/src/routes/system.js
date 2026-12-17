@@ -6,6 +6,7 @@ import express from 'express';
 import { db, getSetting, setSetting, ALERT_DEFAULTS } from '../db.js';
 import { ah, HttpError } from '../util.js';
 import { overview, rrd, guestConfig, guestAction, testConnection, guestInterfaces, nodeHardware, diskSmart, nodeNetwork, resolveNode, nodeName } from '../proxmox.js';
+import { backupReport, checkHealth, forgetDisk, healthSummary, ignoreBackup, withDiskHealth } from '../pvehealth.js';
 import { setNodeWindows, nodeMaintenance } from '../pvemaint.js';
 import { openConsole } from '../console.js';
 import { markIntentional } from '../monitor.js';
@@ -26,7 +27,7 @@ export const systemRouter = express.Router();
 
 // ---------- Proxmox ----------
 
-systemRouter.get('/proxmox/overview', ah(async (req, res) => res.json(await overview())));
+systemRouter.get('/proxmox/overview', ah(async (req, res) => res.json({ ...(await overview()), health: healthSummary() })));
 
 systemRouter.get('/proxmox/rrd/:type/:vmid?', ah(async (req, res) => {
   res.json(await rrd(req.params.type, req.params.vmid, String(req.query.timeframe || 'hour'), req.query.node ? String(req.query.node) : ''));
@@ -65,7 +66,21 @@ systemRouter.put('/proxmox/meta', ah(async (req, res) => {
   res.json(await nodeMeta(node));
 }));
 
-systemRouter.get('/proxmox/hardware', ah(async (req, res) => res.json(await nodeHardware(nodeParam(req)))));
+systemRouter.get('/proxmox/hardware', ah(async (req, res) => res.json(withDiskHealth(await nodeHardware(nodeParam(req))))));
+
+systemRouter.get('/proxmox/backups', (req, res) => res.json(backupReport()));
+systemRouter.put('/proxmox/backups/:vmid', (req, res) => {
+  ignoreBackup(req.params.vmid, !!req.body?.ignored);
+  res.json(backupReport());
+});
+systemRouter.post('/proxmox/health/check', ah(async (req, res) => {
+  await checkHealth({ force: true });
+  res.json(backupReport());
+}));
+systemRouter.delete('/proxmox/disks', (req, res) => {
+  forgetDisk(req.query.id);
+  res.json({ ok: true });
+});
 
 systemRouter.get('/proxmox/smart', ah(async (req, res) => res.json(await diskSmart(req.query.disk, nodeParam(req)))));
 
@@ -486,6 +501,10 @@ systemRouter.put('/settings/alerts', (req, res) => {
     newDevices: Boolean(b.newDevices),
     printerAlerts: Boolean(b.printerAlerts ?? true),
     netToner: limit(b.netToner, 10, 100),
+    backupAlerts: Boolean(b.backupAlerts ?? true),
+    backupDays: limit(b.backupDays, 8, 365),
+    diskHealth: Boolean(b.diskHealth ?? true),
+    diskWear: limit(b.diskWear, 10, 100),
     diskThreshold: Math.min(Math.max(Number(b.diskThreshold) || 90, 50), 99),
     warrantyDays: Math.min(Math.max(Number(b.warrantyDays) || 30, 1), 365),
     certDays: Math.min(Math.max(Number(b.certDays ?? 14) || 0, 0), 90),

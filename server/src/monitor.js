@@ -7,6 +7,7 @@ import { sendMail } from './mailer.js';
 import { sendNtfy } from './ntfy.js';
 import { isConfigured, overview } from './proxmox.js';
 import { startNetMonitor } from './netmon.js';
+import { startHealthMonitor } from './pvehealth.js';
 import { netHousekeeping } from './nethistory.js';
 import { HttpError } from './util.js';
 import { inMaintenance } from './maintenance.js';
@@ -467,6 +468,7 @@ export function startMonitors() {
   every(CHECK_INTERVAL, moduleJob('services', checkAllServices));
   every(CHECK_INTERVAL, moduleJob('proxmox', watchProxmox));
   startNetMonitor();
+  startHealthMonitor();
   every(5 * 60 * 1000, watchPublicIp);
   every(6 * 3600 * 1000, moduleJob('inventory', checkWarranty));
   every(3600 * 1000, housekeeping);

@@ -2,6 +2,13 @@
 
 Nexus liest diese Datei für den Hinweis „Update verfügbar“. Neue Versionen kommen nach oben, jede Änderung ist ein Punkt.
 
+## 1.4.1 – 17.12.2026
+
+- Neuer Bereich Backups unter Proxmox: Er zeigt für jede VM und jeden Container das letzte Backup, dazu Aufträge und die letzten Läufe. Zusätzliche Rechte für den API-Token sind nicht nötig.
+- Neue Meldungen, wenn ein Proxmox-Backup fehlschlägt, zu alt ist oder keins bekannt ist. VMs, die kein Backup brauchen, lassen sich ausnehmen.
+- Nexus prüft alle sechs Stunden die Platten in Proxmox und meldet SMART-Fehler, defekte Sektoren, verschlissene SSDs, fehlende Platten und gestörte ZFS-Pools.
+- Unter Hardware & Speicher stehen jetzt Temperatur und Betriebszeit der Platten.
+
 ## 1.4.0 – 17.12.2026
 
 - Drucker mit SNMP zeigen Toner oder Tinte, Papierfächer, gedruckte Seiten und Störungen. Das geht über den Standard für Netzwerkdrucker und ist nicht an einen Hersteller gebunden.

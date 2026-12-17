@@ -2,14 +2,15 @@ import { Fragment, Suspense, lazy, useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
   ArrowLeft, Play, Power, RotateCcw, Square, Monitor, Box, RefreshCw, Search, LayoutGrid, List, Cpu, MemoryStick, HardDrive,
-  ArrowDownUp, Network as NetworkIcon, Plus, CheckSquare, X, Gauge, Server, PackageCheck, Cable, ShieldCheck, Package, Tag, Wrench,
+  ArrowDownUp, Network as NetworkIcon, Plus, CheckSquare, X, Gauge, Server, PackageCheck, Cable, Archive, ShieldCheck, Package, Tag, Wrench,
 } from 'lucide-react';
 import { api } from '../api.js';
 import { Bar, Modal, StatusBadge, toast, usePoll } from '../components/ui.jsx';
 import MetricChart, { SERIES_COLORS as C } from '../components/MetricChart.jsx';
 import { UpdatesWidget } from '../components/DashWidgets.jsx';
-import { bytes, rate, pct, pctText, duration, ipInCidr } from '../format.js';
+import { bytes, rate, pct, pctText, duration, ipInCidr, relative } from '../format.js';
 import Related from '../components/Related.jsx';
+import PveBackups from '../components/PveBackups.jsx';
 import { MaintenanceEditor, whenText, windowText } from './Services.jsx';
 
 // noVNC is only needed once the console tab is opened
@@ -362,6 +363,12 @@ function HardwareTab({ ov, node }) {
   const linkInventory = async (id) => {
     try { setMeta(await api.put('/api/proxmox/meta', { node, inventory_id: id || null })); toast('Gespeichert'); } catch (e) { toast(e.message, true); }
   };
+  const forget = async (x) => {
+    try {
+      await api.del(`/api/proxmox/disks?id=${encodeURIComponent(x.id)}`);
+      setHw((h) => ({ ...h, missing: h.missing.filter((y) => y.id !== x.id) }));
+    } catch (e) { toast(e.message, true); }
+  };
   const storage = ov.storage.filter((s) => s.node === node || s.shared);
   const item = inventory.find((i) => i.id === meta.inventory_id);
 
@@ -403,10 +410,16 @@ function HardwareTab({ ov, node }) {
       </div>
 
       <div className="card">
-        <div className="card-head"><HardDrive size={16} className="faint" /><h2>Physische Disks</h2><span className="badge">{hw.disks.length}</span></div>
+        <div className="card-head"><HardDrive size={16} className="faint" /><h2>Physische Disks</h2><span className="badge">{hw.disks.length}</span><div className="spacer" />{hw.disks_checked && <span className="faint" style={{ fontSize: 13 }}>SMART geprüft {relative(hw.disks_checked)}</span>}</div>
+        {hw.missing?.map((x) => (
+          <div key={x.id} className="disk-missing">
+            <span><strong>{x.kind === 'zfs' ? `ZFS-Pool ${x.name}` : x.name}</strong> wird nicht mehr erkannt, zuletzt gesehen {relative(x.seen)}</span>
+            <button className="btn sm" onClick={() => forget(x)}>Wurde entfernt</button>
+          </div>
+        ))}
         <div className="table-wrap">
           <table className="table">
-            <thead><tr><th>Gerät</th><th>Modell</th><th>Typ</th><th className="num">Größe</th><th>Verwendung</th><th>SMART</th><th>Verschleiß</th></tr></thead>
+            <thead><tr><th>Gerät</th><th>Modell</th><th>Typ</th><th className="num">Größe</th><th>Verwendung</th><th>SMART</th><th className="num">Temp.</th><th className="num">Betriebszeit</th><th>Verschleiß</th></tr></thead>
             <tbody>
               {hw.disks.map((d) => (
                 <tr key={d.devpath} className="clickable" onClick={() => setSmartOf(d)} title="SMART-Werte anzeigen">
@@ -415,7 +428,10 @@ function HardwareTab({ ov, node }) {
                   <td>{d.type === 'ssd' ? 'SSD' : d.type === 'nvme' ? 'NVMe' : d.type === 'hdd' ? `HDD${d.rpm > 0 ? ` · ${d.rpm} U/min` : ''}` : d.type}</td>
                   <td className="num mono">{bytes(d.size)}</td>
                   <td className="faint">{d.used || '–'}</td>
-                  <td><span className={`badge ${d.health === 'PASSED' || d.health === 'OK' ? 'ok' : d.health ? 'err' : ''}`}>{d.health || 'unbekannt'}</span></td>
+                  <td><span className={`badge ${d.health === 'PASSED' || d.health === 'OK' ? 'ok' : d.health && d.health !== 'UNKNOWN' ? 'err' : ''}`}>{!d.health || d.health === 'UNKNOWN' ? 'unbekannt' : d.health}</span>
+                    {d.problems?.filter((p) => p.key !== 'health').map((p) => <div key={p.key} className={`disk-problem ${p.level === 'error' ? 'err-text' : 'warn-text'}`}>{p.text}</div>)}</td>
+                  <td className="num">{d.temp != null ? `${d.temp} °C` : '–'}</td>
+                  <td className="num">{d.hours != null ? (d.hours < 48 ? `${d.hours} Std` : `${Math.round(d.hours / 24).toLocaleString('de-DE')} Tage`) : '–'}</td>
                   <td style={{ minWidth: 120 }}>
                     {d.wearout !== null ? <><div className="mono">{d.wearout} % übrig</div><Bar value={100 - d.wearout} /></> : <span className="faint">–</span>}
                   </td>
@@ -452,6 +468,8 @@ function HardwareTab({ ov, node }) {
                     <span className="mono faint">{bytes(z.alloc)} / {bytes(z.size)} · Frag. {z.frag} %</span>
                   </div>
                   <Bar value={pct(z.alloc, z.size)} />
+                  {z.problems?.filter((p) => p.key !== 'health').map((p) => <div key={p.key} className={`disk-problem ${p.level === 'error' ? 'err-text' : 'warn-text'}`}>{p.text}</div>)}
+                  {z.scan && <small className="faint">{z.scan}</small>}
                 </div>
               ))}
             </div>
@@ -473,7 +491,7 @@ function HardwareTab({ ov, node }) {
           </div>
         </div>
       )}
-      <div className="hint">Temperaturen stellt die Proxmox-API nicht bereit und werden deshalb nicht angezeigt.</div>
+      <div className="hint">Temperaturen von CPU und Mainboard stellt die Proxmox-API nicht bereit. Die Platten prüft Nexus alle sechs Stunden.</div>
       {smartOf && <SmartModal disk={smartOf} node={node} onClose={() => setSmartOf(null)} />}
     </div>
   );
@@ -654,7 +672,7 @@ function NodeView({ ov, reload }) {
       </div>
 
       <Tabs value={tab} onChange={setTab} tabs={[
-        ['guests', 'VMs & Container', Box], ['performance', 'Leistung', Gauge], ['hardware', 'Hardware & Speicher', HardDrive],
+        ['guests', 'VMs & Container', Box], ['performance', 'Leistung', Gauge], ['backups', 'Backups', Archive], ['hardware', 'Hardware & Speicher', HardDrive],
         ['network', 'Netzwerk', NetworkIcon], ['updates', 'Updates', PackageCheck],
       ]} />
 
@@ -674,6 +692,7 @@ function NodeView({ ov, reload }) {
           </div>
         </>
       )}
+      {tab === 'backups' && <PveBackups />}
       {tab === 'hardware' && <>{ov.nodes.length > 1 && <div className="row" style={{ marginBottom: 12 }}>{picker}</div>}<HardwareTab key={node} ov={ov} node={node} /></>}
       {tab === 'network' && <>{ov.nodes.length > 1 && <div className="row" style={{ marginBottom: 12 }}>{picker}</div>}<NetworkTab node={node} /></>}
       {tab === 'updates' && (

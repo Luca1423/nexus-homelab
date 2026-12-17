@@ -585,7 +585,7 @@ const GROUPS = [
       { id: 'planner', module: 'planner', icon: CalendarCheck, color: '#0d9488', title: 'Planer & Kalender', text: 'Müllabfuhr, Feiertage, Zusammenfassung, Kalender-Abo', keywords: 'müll abfall tonne feiertage kalender ics abo aufgaben termine erinnerung zusammenfassung',
         sections: [['Ebenen', 'feiertage bundesland garantien reisen essensplan wartung'], ['Müllabfuhr', 'müll abfall tonne straße ort mymuell'], ['Zusammenfassung', 'morgens täglich uhrzeit'], ['Kalender-Abo', 'ics icsx handy kalender']] },
       { id: 'alerts', icon: Bell, color: '#f59e0b', title: 'Meldungen', text: 'Wann und wohin gemeldet wird', keywords: 'warnung alarm speicher garantie zertifikat',
-        sections: [['Kanäle', 'dashboard e-mail push'], ['Homelab', 'dienste vms container netzwerk proxmox anmeldung ip port neustart snmp neue geräte drucker papierstau'], ['Medien', 'folgen serien spiele erscheinen'], ['Erinnerungen', 'finanzen reisen wöchentlich'], ['Schwellenwerte', 'speicher garantie zertifikat netzwerk cpu ram temperatur drucker toner tinte']] },
+        sections: [['Kanäle', 'dashboard e-mail push'], ['Homelab', 'dienste vms container netzwerk proxmox anmeldung ip port neustart snmp neue geräte drucker papierstau backup sicherung festplatte smart zfs'], ['Medien', 'folgen serien spiele erscheinen'], ['Erinnerungen', 'finanzen reisen wöchentlich'], ['Schwellenwerte', 'speicher garantie zertifikat netzwerk cpu ram temperatur drucker toner tinte backup alter ssd verschleiß']] },
       { id: 'email', icon: Mail, color: '#3b82f6', title: 'E-Mail (SMTP)', text: 'Versand von Meldungen per E-Mail', keywords: 'smtp mail server',
         sections: [['SMTP-Server', 'port benutzer passwort absender empfänger']] },
       { id: 'push', icon: BellRing, color: '#8b5cf6', title: 'Push (ntfy)', text: 'Meldungen sofort aufs Handy', keywords: 'ntfy handy app topic',
@@ -1412,7 +1412,7 @@ function Appearance() {
 
 // alerts that belong to a module
 const ALERT_TAB = {
-  serviceDown: 'services', guestDown: 'proxmox', deviceDown: 'network', deviceLimits: 'network', deviceEvents: 'network', newDevices: 'network', printerAlerts: 'network', proxmoxDown: 'proxmox',
+  serviceDown: 'services', guestDown: 'proxmox', deviceDown: 'network', deviceLimits: 'network', deviceEvents: 'network', newDevices: 'network', printerAlerts: 'network', proxmoxDown: 'proxmox', backupAlerts: 'proxmox', diskHealth: 'proxmox',
   newEpisodes: 'media', gameReleases: 'games', financeReminder: 'finance', travelReminders: 'travel',
 };
 
@@ -1840,7 +1840,7 @@ export default function Settings() {
                 value={s.alerts.ntfy} onChange={a('ntfy')} />
             </div>
           </SetCard>
-          <SetCard title="Homelab" status={on(['serviceDown', 'guestDown', 'deviceDown', 'deviceLimits', 'deviceEvents', 'printerAlerts', 'newDevices', 'proxmoxDown', 'loginAlerts', 'ipChange'])} description="Wenn im Homelab etwas ausfällt oder sich ändert.">
+          <SetCard title="Homelab" status={on(['serviceDown', 'guestDown', 'deviceDown', 'deviceLimits', 'deviceEvents', 'printerAlerts', 'newDevices', 'proxmoxDown', 'backupAlerts', 'diskHealth', 'loginAlerts', 'ipChange'])} description="Wenn im Homelab etwas ausfällt oder sich ändert.">
             <div className="set-rows">
               {alertOn('serviceDown') && <ToggleRow title="Dienste" description="Dienst nicht erreichbar / wieder erreichbar" value={s.alerts.serviceDown} onChange={a('serviceDown')} />}
               {alertOn('guestDown') && <ToggleRow title="VMs und Container" description="Unerwartet gestoppt" value={s.alerts.guestDown} onChange={a('guestDown')} />}
@@ -1850,6 +1850,8 @@ export default function Settings() {
               {alertOn('printerAlerts') && <ToggleRow title="Drucker" description="Toner oder Tinte fast leer, Papierstau, kein Papier und andere Störungen" value={s.alerts.printerAlerts ?? true} onChange={a('printerAlerts')} />}
               {alertOn('newDevices') && <ToggleRow title="Neue Geräte im Netz" description="Ein unbekanntes Gerät meldet sich beim Router. Handys wechseln ihre Adresse und können mehrfach auftauchen" value={s.alerts.newDevices ?? false} onChange={a('newDevices')} />}
               {alertOn('proxmoxDown') && <ToggleRow title="Proxmox" description="Proxmox nicht erreichbar" value={s.alerts.proxmoxDown} onChange={a('proxmoxDown')} />}
+              {alertOn('backupAlerts') && <ToggleRow title="Backups" description="Proxmox-Backup fehlgeschlagen, zu alt oder keins bekannt" value={s.alerts.backupAlerts ?? true} onChange={a('backupAlerts')} />}
+              {alertOn('diskHealth') && <ToggleRow title="Festplatten" description="SMART-Fehler, verschlissene SSD, fehlende Platte oder gestörter ZFS-Pool in Proxmox" value={s.alerts.diskHealth ?? true} onChange={a('diskHealth')} />}
               <ToggleRow title="Anmeldungen" description="Anmeldung gesperrt / Anmeldung von neuer IP-Adresse" value={s.alerts.loginAlerts} onChange={a('loginAlerts')} />
               <ToggleRow title="Öffentliche IP" description="Öffentliche IP-Adresse hat sich geändert" value={s.alerts.ipChange} onChange={a('ipChange')} />
             </div>
@@ -1901,6 +1903,12 @@ export default function Settings() {
               )}
               {alertOn('printerAlerts') && (s.alerts.printerAlerts ?? true) && (
                 <NumberRow title="Drucker: Toner und Tinte" description="Ab diesem Rest, 0 = aus, pro Gerät änderbar" unit="%" min={0} max={100} value={s.alerts.netToner ?? 10} onChange={a('netToner')} />
+              )}
+              {alertOn('backupAlerts') && (s.alerts.backupAlerts ?? true) && (
+                <NumberRow title="Backup zu alt" description="Nach so vielen Tagen ohne neues Backup, 0 = aus" unit="Tage" min={0} max={365} value={s.alerts.backupDays ?? 8} onChange={a('backupDays')} />
+              )}
+              {alertOn('diskHealth') && (s.alerts.diskHealth ?? true) && (
+                <NumberRow title="SSD verschlissen" description="Ab dieser restlichen Lebensdauer, 0 = aus" unit="%" min={0} max={100} value={s.alerts.diskWear ?? 10} onChange={a('diskWear')} />
               )}
               <NumberRow title="Garantie-Warnung" description="So viele Tage vor Ablauf" unit="Tage" min={0} value={s.alerts.warrantyDays} onChange={a('warrantyDays')} />
               <NumberRow title="Zertifikats-Warnung" description="So viele Tage vor Ablauf, 0 = aus" unit="Tage" min={0} value={s.alerts.certDays} onChange={a('certDays')} />

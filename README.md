@@ -130,6 +130,7 @@ Für ein Backup reicht es, den Ordner `data/` zu kopieren. Die Datenbank allein 
 | `VM.Console` | Konsole von VMs und Containern im Portal |
 | `VM.GuestAgent.Audit` | IP-Adressen von VMs über den qemu-guest-agent (Container brauchen das nicht) |
 | `Sys.Modify` | Liste der verfügbaren Proxmox-Updates. Erlaubt dem Token auch Änderungen am Node |
+| `VM.Backup` und `Datastore.AllocateSpace` | Nur nötig, wenn Nexus auch Backup-Dateien sehen soll, zu denen es kein Protokoll mehr gibt. Erlaubt dem Token auch, Backups anzulegen. Die Backup-Überwachung läuft ohne diese Rechte |
 | `SDN.Audit` | Details zu Bridges unter *Proxmox → Netzwerk*. Pfad `/sdn/zones/localnetwork`, sonst wie oben |
 
 ## Filme & Serien (TMDB)

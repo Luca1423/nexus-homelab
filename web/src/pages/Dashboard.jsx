@@ -470,6 +470,9 @@ export default function Dashboard() {
     ...offlineNodes.map((n) => ({ text: `Node ${n.node} nicht erreichbar`, to: '/proxmox' })),
     ...netDown.map((d) => ({ text: `${d.hostname} nicht erreichbar`, to: `/network/${d.id}` })),
     ...fullStorage.map((s) => ({ text: `Speicher ${s.storage} fast voll`, to: '/proxmox' })),
+    ...(pve?.health?.no_backup ? [{ text: `${pve.health.no_backup} ohne aktuelles Backup`, to: '/proxmox?tab=backups' }] : []),
+    ...(pve?.health?.failed ? [{ text: `${pve.health.failed} Backup${pve.health.failed > 1 ? 's' : ''} fehlgeschlagen`, to: '/proxmox?tab=backups' }] : []),
+    ...(pve?.health?.disks || []).map((d) => ({ text: `${d.name}: ${d.text}`, to: `/proxmox?tab=hardware&node=${encodeURIComponent(d.node)}` })),
     ...(pveError && pveError.code !== 'not_configured' && moduleOn('proxmox') ? [{ text: 'Proxmox nicht erreichbar', to: '/settings/proxmox' }] : []),
   ].filter((p) => urlOn(p.to));
 

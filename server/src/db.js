@@ -270,6 +270,22 @@ CREATE TABLE IF NOT EXISTS net_traffic_15 (
   out_rate INTEGER,
   PRIMARY KEY (device_id, port, ts)
 ) WITHOUT ROWID;
+-- backups of Proxmox guests: last result per guest and the finished runs of the last 90 days
+CREATE TABLE IF NOT EXISTS pve_backups (
+  vmid INTEGER PRIMARY KEY,
+  name TEXT, type TEXT, node TEXT,
+  in_job INTEGER,
+  first_seen INTEGER NOT NULL,
+  last_ok INTEGER, last_try INTEGER, error TEXT, size INTEGER,
+  ignored INTEGER DEFAULT 0, stale_told INTEGER DEFAULT 0, fail_told INTEGER DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS pve_backup_runs (
+  upid TEXT PRIMARY KEY, node TEXT, start INTEGER, end INTEGER, status TEXT, ok TEXT, failed TEXT
+);
+-- disks and ZFS pools of the nodes; told = problems already reported
+CREATE TABLE IF NOT EXISTS pve_disks (
+  id TEXT PRIMARY KEY, node TEXT, kind TEXT, data TEXT, told TEXT, seen INTEGER, missing INTEGER DEFAULT 0
+);
 CREATE TABLE IF NOT EXISTS net_neighbors (
   mac TEXT PRIMARY KEY,
   ip TEXT,
@@ -322,6 +338,11 @@ export const ALERT_DEFAULTS = {
   netToner: 10,
   newDevices: false,
   diskThreshold: 90,
+  // Proxmox: failed, missing or too old backups (days, 0 = off) and disks with errors or little life left (percent)
+  backupAlerts: true,
+  backupDays: 8,
+  diskHealth: true,
+  diskWear: 10,
   warrantyDays: 30,
   certDays: 14,
   loginAlerts: true,
