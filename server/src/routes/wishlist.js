@@ -6,6 +6,7 @@ import { sendMail } from '../mailer.js';
 import { fetchPage, publicUrl } from '../webfetch.js';
 import { importImage } from './files.js';
 import { bookExpense } from './finance.js';
+import { moduleJob } from '../modules.js';
 
 // Wunschliste: things to buy some day, with the shop price watched over time. "Gekauft" books the expense
 // in Finanzen and puts the thing into the Inventar (with warranty).
@@ -347,7 +348,7 @@ async function watchPrices() {
 }
 
 export function startWishlist() {
-  const run = () => watchPrices().catch((e) => console.error('Wunschliste: Preisprüfung', e));
+  const run = moduleJob('wishlist', () => watchPrices().catch((e) => console.error('Wunschliste: Preisprüfung', e)));
   setTimeout(run, 3 * 60 * 1000);
   setInterval(run, 3 * 3600 * 1000);
 }

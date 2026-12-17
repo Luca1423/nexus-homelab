@@ -3,10 +3,11 @@ import { Link, NavLink, useLocation, useNavigate, useParams, useSearchParams } f
 import {
   ArrowLeft, Bell, BellRing, Check, ChevronRight, Clapperboard, Cpu, DatabaseBackup, Download, House, Images, KeyRound, Mail,
   Monitor, Moon, Music, Palette, Search, ShieldCheck, Shuffle, Star, Sun, Copy, ExternalLink, LogIn, Unplug, CalendarCheck, Plane, Smartphone,
-  Gamepad2, Library, Server, BookOpen, ChevronDown, CircleAlert, Undo2,
+  Gamepad2, Library, LayoutGrid, Server, BookOpen, ChevronDown, CircleAlert, Undo2,
 } from 'lucide-react';
 import { api } from '../api.js';
 import { SOURCE_URL } from '../source.js';
+import { MODULES, moduleOn, saveModules, useModulesOff } from '../modules.js';
 import { Field, toast, copyText } from '../components/ui.jsx';
 import { TwoFactorSection, SessionsSection } from '../components/SecuritySettings.jsx';
 import { DESIGNS, getDesign, getMode, setMode, effectiveTheme, getCustom, setCustom, chooseDesign, isCustomized, isLocalOnly, setLocalOnly, SWATCHES, validHex, contrast, onColor, fitContrast } from '../theme.js';
@@ -219,6 +220,9 @@ function SpotifyAccount({ saved, onChanged }) {
 
 const hourOptions = Array.from({ length: 24 }, (_, h) => <option key={h} value={h}>{String(h).padStart(2, '0')}:00</option>);
 
+const LAYER_TAB = { food: ['food'], trips: ['travel'], warranty: ['inventory'], maintenance: ['services', 'proxmox'] };
+const layerOn = (k) => !LAYER_TAB[k] || LAYER_TAB[k].some(moduleOn);
+
 function PlannerSettings() {
   const [p, setP] = useState(null);
   const [types, setTypes] = useState([]);
@@ -278,7 +282,7 @@ function PlannerSettings() {
     <>
       <SetCard title="Kalender-Ebenen" nav="Ebenen" description="Was der Planer zusätzlich zu deinen Aufgaben und Terminen anzeigt.">
         <div className="set-rows">
-          {Object.entries(p.layerNames).map(([k, label]) => (
+          {Object.entries(p.layerNames).filter(([k]) => layerOn(k)).map(([k, label]) => (
             <ToggleRow key={k} title={label} value={!!p.layers[k]} onChange={(v) => save({ layers: { [k]: v } })}
               description={{
                 holidays: 'Gesetzliche Feiertage deines Bundeslands', waste: 'Abholtermine deiner Straße (siehe unten)',
@@ -467,6 +471,34 @@ function AppSettings() {
   );
 }
 
+/* ---------- modules ---------- */
+
+function ModuleSettings() {
+  const off = useModulesOff();
+  const [busy, setBusy] = useState(false);
+  const save = async (list) => {
+    setBusy(true);
+    try { await saveModules(list); } catch (e) { toast(e.message, true); } finally { setBusy(false); }
+  };
+  const sections = [...new Set(MODULES.map((m) => m.section))];
+  return (
+    <>
+      <p className="set-small">Ein ausgeschaltetes Modul verschwindet aus Seitenleiste, Suche, Dashboard und Einstellungen, und seine Prüfungen und Meldungen pausieren. Gelöscht wird nichts: Nach dem Einschalten ist alles wieder da.</p>
+      {sections.map((name) => (
+        <SetCard key={name} title={name}>
+          <div className="set-rows">
+            {MODULES.filter((m) => m.section === name).map((m) => (
+              <ToggleRow key={m.id} label={m.label} title={<span className="row" style={{ gap: 8 }}><m.icon size={15} />{m.label}</span>} description={m.text} value={!off.has(m.id)} disabled={busy}
+                onChange={(v) => save(v ? [...off].filter((id) => id !== m.id) : [...off, m.id])} />
+            ))}
+          </div>
+        </SetCard>
+      ))}
+      {off.size > 0 && <div><button type="button" className="btn" disabled={busy} onClick={() => save([])}>Alle einschalten</button></div>}
+    </>
+  );
+}
+
 /* ---------- categories ---------- */
 
 // `sections`: the cards of that page as [section-bar label, extra search words]; the overview search finds them
@@ -475,31 +507,31 @@ const GROUPS = [
   {
     title: 'Homelab',
     items: [
-      { id: 'proxmox', icon: Cpu, color: '#e57000', title: 'Proxmox VE', text: 'Server, VMs und Container', keywords: 'api token tls node',
+      { id: 'proxmox', module: 'proxmox', icon: Cpu, color: '#e57000', title: 'Proxmox VE', text: 'Server, VMs und Container', keywords: 'api token tls node',
         sections: [['Verbindung', 'adresse token secret node tls zertifikat']] },
       { id: 'homeassistant', icon: House, color: '#18bcf2', title: 'Home Assistant', text: 'Werte und Schalter auf dem Dashboard', keywords: 'smart home token',
         sections: [['Verbindung', 'adresse zugangs-token tls']] },
-      { id: 'immich', icon: Images, color: '#4250af', title: 'Immich', text: 'Fotos und Diashow', keywords: 'fotos bilder api schlüssel',
+      { id: 'immich', module: 'photos', icon: Images, color: '#4250af', title: 'Immich', text: 'Fotos und Diashow', keywords: 'fotos bilder api schlüssel',
         sections: [['Verbindung', 'adresse api-schlüssel diashow sekunden']] },
-      { id: 'airtrail', icon: Plane, color: '#0284c7', title: 'AirTrail', text: 'Flüge im Reisen-Tab', keywords: 'flug flüge flughafen airtrail reisen urlaub api schlüssel',
+      { id: 'airtrail', module: 'travel', icon: Plane, color: '#0284c7', title: 'AirTrail', text: 'Flüge im Reisen-Tab', keywords: 'flug flüge flughafen airtrail reisen urlaub api schlüssel',
         sections: [['Verbindung', 'adresse api-schlüssel']] },
     ],
   },
   {
     title: 'Medien',
     items: [
-      { id: 'media', icon: Clapperboard, color: '#0e7490', title: 'Filme & Serien', text: 'TMDB, IMDb-Bewertungen und Jellyfin', keywords: 'tmdb imdb film serie token kino jellyfin mediaserver bibliothek abspielen gesehen',
+      { id: 'media', module: 'media', icon: Clapperboard, color: '#0e7490', title: 'Filme & Serien', text: 'TMDB, IMDb-Bewertungen und Jellyfin', keywords: 'tmdb imdb film serie token kino jellyfin mediaserver bibliothek abspielen gesehen',
         sections: [['TMDB', 'token sprache streamingdienste netflix prime disney'], ['IMDb', 'bewertungen datensatz'], ['Jellyfin', 'mediaserver api-schlüssel benutzer gesehen'], ['Abgleich', 'jellyfin synchronisieren übertragen']] },
-      { id: 'games', icon: Gamepad2, color: '#7c3aed', title: 'Spiele', text: 'IGDB-Daten und Steam-Bibliothek', keywords: 'igdb twitch steam spiele games spielzeit bibliothek client id secret api schlüssel key',
+      { id: 'games', module: 'games', icon: Gamepad2, color: '#7c3aed', title: 'Spiele', text: 'IGDB-Daten und Steam-Bibliothek', keywords: 'igdb twitch steam spiele games spielzeit bibliothek client id secret api schlüssel key',
         sections: [['IGDB', 'twitch client-id secret'], ['Steam', 'web-api-schlüssel steam-id profil'], ['Steam-Abgleich', 'bibliothek spielzeit übernehmen']] },
-      { id: 'spotify', icon: Music, color: '#1db954', title: 'Spotify', text: 'Musik steuern und Songs bewerten', keywords: 'musik song player client id secret',
+      { id: 'spotify', module: 'music', icon: Music, color: '#1db954', title: 'Spotify', text: 'Musik steuern und Songs bewerten', keywords: 'musik song player client id secret',
         sections: [['App', 'client-id secret redirect-uri'], ['Konto', 'anmelden verbinden trennen'], ['Bewerten', 'liken lieblingssongs sterne']] },
     ],
   },
   {
     title: 'Alltag & Meldungen',
     items: [
-      { id: 'planner', icon: CalendarCheck, color: '#0d9488', title: 'Planer & Kalender', text: 'Müllabfuhr, Feiertage, Zusammenfassung, Kalender-Abo', keywords: 'müll abfall tonne feiertage kalender ics abo aufgaben termine erinnerung zusammenfassung',
+      { id: 'planner', module: 'planner', icon: CalendarCheck, color: '#0d9488', title: 'Planer & Kalender', text: 'Müllabfuhr, Feiertage, Zusammenfassung, Kalender-Abo', keywords: 'müll abfall tonne feiertage kalender ics abo aufgaben termine erinnerung zusammenfassung',
         sections: [['Ebenen', 'feiertage bundesland garantien reisen essensplan wartung'], ['Müllabfuhr', 'müll abfall tonne straße ort mymuell'], ['Zusammenfassung', 'morgens täglich uhrzeit'], ['Kalender-Abo', 'ics icsx handy kalender']] },
       { id: 'alerts', icon: Bell, color: '#f59e0b', title: 'Meldungen', text: 'Wann und wohin gemeldet wird', keywords: 'warnung alarm speicher garantie zertifikat',
         sections: [['Kanäle', 'dashboard e-mail push'], ['Homelab', 'dienste vms container netzwerk proxmox anmeldung ip'], ['Medien', 'folgen serien spiele erscheinen'], ['Erinnerungen', 'finanzen reisen wöchentlich'], ['Schwellenwerte', 'speicher garantie zertifikat']] },
@@ -512,6 +544,8 @@ const GROUPS = [
   {
     title: 'Konto & Gerät',
     items: [
+      { id: 'modules', icon: LayoutGrid, color: '#0891b2', title: 'Module', text: 'Nicht gebrauchte Tabs ausschalten', keywords: 'modul tab reiter menü seitenleiste ausblenden verstecken ausschalten einschalten',
+        sections: [['Übersicht', 'planer'], ['Alltag', 'finanzen essen wunschliste reisen tagebuch'], ['Medien', 'fotos filme serien spiele musik zeichnen'], ['Homelab', 'proxmox dienste netzwerk serverschrank inventar'], ['Ablage', 'dokumente dateien']] },
       { id: 'security', icon: ShieldCheck, color: '#16a34a', title: 'Sicherheit', text: 'Passwort, Zwei-Faktor-Anmeldung, Sitzungen', keywords: 'passwort 2fa totp sitzungen geräte anmeldung',
         sections: [['Passwort', 'ändern'], ['Zwei-Faktor', '2fa totp authenticator wiederherstellungscodes'], ['Sitzungen', 'geräte abmelden anmeldungen']] },
       { id: 'appearance', icon: Palette, color: '#db2777', title: 'Design', text: 'Farben, Ecken und hell/dunkel', keywords: 'design theme farbe dunkel hell modus aussehen stil rund eckig',
@@ -524,7 +558,9 @@ const GROUPS = [
   },
 ];
 const ITEMS = Object.fromEntries(GROUPS.flatMap((g) => g.items).map((i) => [i.id, i]));
-const visibleGroups = () => GROUPS.map((g) => ({ ...g, items: g.items.filter((i) => !i.appOnly || IN_APP) })).filter((g) => g.items.length);
+// pages that belong to a module disappear with it; their address still works
+const itemOn = (i) => (!i.appOnly || IN_APP) && (!i.module || moduleOn(i.module));
+const visibleGroups = () => GROUPS.map((g) => ({ ...g, items: g.items.filter(itemOn) })).filter((g) => g.items.length);
 // things that count as "connected" in the overview summary
 const SERVICES = ['proxmox', 'homeassistant', 'immich', 'airtrail', 'media', 'games', 'spotify'];
 
@@ -557,6 +593,10 @@ function statusInfo(id, saved, sec) {
     case 'app': {
       const a = appBridge()?.appSettings ? readApp() : null;
       return a ? { tone: a.lock ? 'ok' : 'warn', text: a.lock ? 'Sperre an' : 'Sperre aus' } : null;
+    }
+    case 'modules': {
+      const n = MODULES.filter((m) => !moduleOn(m.id)).length;
+      return { tone: 'info', text: n ? `${n} aus` : 'Alle an' };
     }
     case 'appearance': return { tone: 'info', text: DESIGNS.find((d) => d.id === getDesign())?.name + (isCustomized() ? ' · angepasst' : '') };
     case 'security':
@@ -825,7 +865,7 @@ function Overview({ saved, sec, onSaved }) {
     setBusy(true);
     try { onSaved(await api.put('/api/settings/alerts', { ...saved.alerts, [k]: v })); toast('Gespeichert'); } catch (e) { toast(e.message, true); } finally { setBusy(false); }
   };
-  const rows = [...SERVICES, 'email', 'push'].map((id) => ITEMS[id]);
+  const rows = [...SERVICES, 'email', 'push'].map((id) => ITEMS[id]).filter(itemOn);
 
   return (
     <Shell saved={saved} sec={sec} head={(
@@ -1314,8 +1354,15 @@ function Appearance() {
   );
 }
 
+// alerts that belong to a module
+const ALERT_TAB = {
+  serviceDown: 'services', guestDown: 'proxmox', deviceDown: 'network', proxmoxDown: 'proxmox',
+  newEpisodes: 'media', gameReleases: 'games', financeReminder: 'finance', travelReminders: 'travel',
+};
+
 export default function Settings() {
   const { section } = useParams();
+  useModulesOff(); // the index and the pages follow the switches
   const [saved, setSaved] = useState(null); // last state from the server
   const [s, setS] = useState(null); // edited state
   const [result, setResult] = useState({});
@@ -1394,6 +1441,9 @@ export default function Settings() {
       break;
     case 'appearance':
       body = <Appearance />;
+      break;
+    case 'modules':
+      body = <ModuleSettings />;
       break;
     case 'planner':
       body = <PlannerSettings />;
@@ -1709,12 +1759,14 @@ export default function Settings() {
       break;
 
     case 'alerts': {
+      const alertOn = (k) => !ALERT_TAB[k] || moduleOn(ALERT_TAB[k]);
       const a = (k) => (v) => set('alerts')(k, v);
       const smtpOk = saved.smtp.host && saved.smtp.to;
       const ntfyOk = !!saved.ntfy.topic;
       const on = (keys) => {
-        const n = keys.filter((k) => s.alerts[k] ?? true).length;
-        return <Pill info={{ tone: n ? 'ok' : 'off', text: `${n} von ${keys.length} an` }} />;
+        const list = keys.filter(alertOn);
+        const n = list.filter((k) => s.alerts[k] ?? true).length;
+        return <Pill info={{ tone: n ? 'ok' : 'off', text: `${n} von ${list.length} an` }} />;
       };
       body = (
         <>
@@ -1731,24 +1783,24 @@ export default function Settings() {
           </SetCard>
           <SetCard title="Homelab" status={on(['serviceDown', 'guestDown', 'deviceDown', 'proxmoxDown', 'loginAlerts', 'ipChange'])} description="Wenn im Homelab etwas ausfällt oder sich ändert.">
             <div className="set-rows">
-              <ToggleRow title="Dienste" description="Dienst nicht erreichbar / wieder erreichbar" value={s.alerts.serviceDown} onChange={a('serviceDown')} />
-              <ToggleRow title="VMs und Container" description="Unerwartet gestoppt" value={s.alerts.guestDown} onChange={a('guestDown')} />
-              <ToggleRow title="Netzwerkgeräte" description="Nicht erreichbar / wieder erreichbar" value={s.alerts.deviceDown} onChange={a('deviceDown')} />
-              <ToggleRow title="Proxmox" description="Proxmox nicht erreichbar" value={s.alerts.proxmoxDown} onChange={a('proxmoxDown')} />
+              {alertOn('serviceDown') && <ToggleRow title="Dienste" description="Dienst nicht erreichbar / wieder erreichbar" value={s.alerts.serviceDown} onChange={a('serviceDown')} />}
+              {alertOn('guestDown') && <ToggleRow title="VMs und Container" description="Unerwartet gestoppt" value={s.alerts.guestDown} onChange={a('guestDown')} />}
+              {alertOn('deviceDown') && <ToggleRow title="Netzwerkgeräte" description="Nicht erreichbar / wieder erreichbar" value={s.alerts.deviceDown} onChange={a('deviceDown')} />}
+              {alertOn('proxmoxDown') && <ToggleRow title="Proxmox" description="Proxmox nicht erreichbar" value={s.alerts.proxmoxDown} onChange={a('proxmoxDown')} />}
               <ToggleRow title="Anmeldungen" description="Anmeldung gesperrt / Anmeldung von neuer IP-Adresse" value={s.alerts.loginAlerts} onChange={a('loginAlerts')} />
               <ToggleRow title="Öffentliche IP" description="Öffentliche IP-Adresse hat sich geändert" value={s.alerts.ipChange} onChange={a('ipChange')} />
             </div>
           </SetCard>
-          <SetCard title="Medien" status={on(['newEpisodes', 'gameReleases'])}>
+          {['newEpisodes', 'gameReleases'].some(alertOn) && <SetCard title="Medien" status={on(['newEpisodes', 'gameReleases'])}>
             <div className="set-rows">
-              <ToggleRow title="Neue Folgen" description="Neue Folge einer Serie, die du schaust oder gesehen hast" value={s.alerts.newEpisodes} onChange={a('newEpisodes')} />
-              <ToggleRow title="Spiele erscheinen" description="Ein Spiel aus deiner Liste erscheint heute" value={s.alerts.gameReleases ?? true} onChange={a('gameReleases')} />
+              {alertOn('newEpisodes') && <ToggleRow title="Neue Folgen" description="Neue Folge einer Serie, die du schaust oder gesehen hast" value={s.alerts.newEpisodes} onChange={a('newEpisodes')} />}
+              {alertOn('gameReleases') && <ToggleRow title="Spiele erscheinen" description="Ein Spiel aus deiner Liste erscheint heute" value={s.alerts.gameReleases ?? true} onChange={a('gameReleases')} />}
             </div>
-          </SetCard>
-          <SetCard title="Erinnerungen" status={on(['financeReminder', 'travelReminders'])} description="Regelmäßige Hinweise. Müllabfuhr und Tageszusammenfassung stellst du unter Planer & Kalender ein.">
+          </SetCard>}
+          {['financeReminder', 'travelReminders'].some(alertOn) && <SetCard title="Erinnerungen" status={on(['financeReminder', 'travelReminders'])} description="Regelmäßige Hinweise. Müllabfuhr und Tageszusammenfassung stellst du unter Planer & Kalender ein.">
             <div className="set-rows">
-              <ToggleRow title="Ausgaben eintragen" description="Wöchentliche Erinnerung, deine Ausgaben in Finanzen zu erfassen" value={s.alerts.financeReminder ?? true} onChange={a('financeReminder')} />
-              {(s.alerts.financeReminder ?? true) && (
+              {alertOn('financeReminder') && <ToggleRow title="Ausgaben eintragen" description="Wöchentliche Erinnerung, deine Ausgaben in Finanzen zu erfassen" value={s.alerts.financeReminder ?? true} onChange={a('financeReminder')} />}
+              {alertOn('financeReminder') && (s.alerts.financeReminder ?? true) && (
                 <SetRow title="Erinnerung am" description="Tag und Uhrzeit der Finanz-Erinnerung">
                   <span className="row" style={{ gap: 6, flexWrap: 'nowrap' }}>
                     <select value={s.alerts.financeReminderDay ?? 6} onChange={(e) => a('financeReminderDay')(Number(e.target.value))} aria-label="Wochentag" style={{ width: 'auto' }}>
@@ -1761,8 +1813,8 @@ export default function Settings() {
                   </span>
                 </SetRow>
               )}
-              <ToggleRow title="Reisen" description="Am Abend vorher: Abreise, Check-in, Flüge und Züge, offene Packliste" value={s.alerts.travelReminders ?? true} onChange={a('travelReminders')} />
-              {(s.alerts.travelReminders ?? true) && (
+              {alertOn('travelReminders') && <ToggleRow title="Reisen" description="Am Abend vorher: Abreise, Check-in, Flüge und Züge, offene Packliste" value={s.alerts.travelReminders ?? true} onChange={a('travelReminders')} />}
+              {alertOn('travelReminders') && (s.alerts.travelReminders ?? true) && (
                 <SetRow title="Reise-Erinnerung ab" description="Uhrzeit am Vortag">
                   <span className="row" style={{ gap: 6, flexWrap: 'nowrap' }}>
                     <select value={s.alerts.travelReminderHour ?? 18} onChange={(e) => a('travelReminderHour')(Number(e.target.value))} aria-label="Uhrzeit" style={{ width: 'auto' }}>
@@ -1773,7 +1825,7 @@ export default function Settings() {
                 </SetRow>
               )}
             </div>
-          </SetCard>
+          </SetCard>}
           <SetCard title="Schwellenwerte" description="Ab wann das Dashboard warnt.">
             <div className="set-rows">
               <NumberRow title="Speicher-Warnung" description="Ab dieser Belegung eines Speichers" unit="%" min={1} max={100} value={s.alerts.diskThreshold} onChange={a('diskThreshold')} />

@@ -3,12 +3,16 @@ import { useNavigate } from 'react-router-dom';
 import { Search, CornerDownLeft, ArrowUp, ArrowDown, X } from 'lucide-react';
 import { api } from '../api.js';
 import { TYPE_META } from './Related.jsx';
+import { moduleOn, urlOn } from '../modules.js';
 
 const PAGES = [
   ['Dashboard', '/'], ['Planer', '/planner'], ['Planer: Monat', '/planner/month'], ['Aufgaben', '/planner/tasks'], ['Neue Aufgabe', '/planner?add=1'], ['Essen: Wochenplan', '/food'], ['Rezepte', '/food/recipes'], ['Rezept aus Link', '/food/recipes?import=1'], ['Einkaufsliste', '/food/list'], ['Wunschliste', '/wishlist'], ['Zeichnen', '/draw'], ['Wunsch aus Link', '/wishlist?add=1'], ['Proxmox', '/proxmox'], ['Dienste', '/services'], ['Fotos', '/photos'], ['Filme & Serien', '/media'], ['Spiele', '/games'], ['Steam-Bibliothek', '/games?import=1'], ['Finanzen', '/finance'], ['Ausgaben', '/finance/transactions'], ['Reisen', '/travel'], ['Tagebuch', '/journal'], ['Tagebuch: Heute', '/journal/today'], ['Serverschrank', '/rack'],
   ['Dokumente', '/docs'], ['Briefe', '/docs/briefe'], ['Brief scannen', '/docs/briefe?scan=1'], ['Netzwerk', '/network'], ['Inventar', '/inventory'], ['Dateien', '/files'], ['Einstellungen', '/settings'],
-  ['Sicherheit & Zwei-Faktor', '/settings/security'], ['Proxmox-Verbindung', '/settings/proxmox'], ['Home Assistant', '/settings/homeassistant'], ['Immich', '/settings/immich'], ['TMDB & IMDb', '/settings/media'], ['IGDB & Steam', '/settings/games'], ['Meldungen', '/settings/alerts'], ['E-Mail (SMTP)', '/settings/email'], ['Push (ntfy)', '/settings/push'], ['Backup', '/settings/backup'],
+  ['Sicherheit & Zwei-Faktor', '/settings/security'], ['Proxmox-Verbindung', '/settings/proxmox'], ['Home Assistant', '/settings/homeassistant'], ['Immich', '/settings/immich'], ['TMDB & IMDb', '/settings/media'], ['IGDB & Steam', '/settings/games'], ['Meldungen', '/settings/alerts'], ['E-Mail (SMTP)', '/settings/email'], ['Push (ntfy)', '/settings/push'], ['Backup', '/settings/backup'], ['Module ein- und ausschalten', '/settings/modules'],
 ];
+// pages of the settings that belong to a module
+const SETTINGS_OF = { '/settings/proxmox': 'proxmox', '/settings/immich': 'photos', '/settings/media': 'media', '/settings/games': 'games' };
+const pageOn = (url) => urlOn(url) && (!SETTINGS_OF[url] || moduleOn(SETTINGS_OF[url]));
 
 function highlight(text, q) {
   if (!q || !text) return text;
@@ -42,7 +46,7 @@ export default function CommandPalette({ onClose }) {
   // flat list for the keyboard, grouped for display; pages first
   const items = useMemo(() => {
     const term = q.trim().toLowerCase();
-    const pages = PAGES.filter(([l]) => !term || l.toLowerCase().includes(term)).slice(0, term ? 3 : 10)
+    const pages = PAGES.filter(([l, url]) => pageOn(url) && (!term || l.toLowerCase().includes(term))).slice(0, term ? 3 : 10)
       .map(([title, url]) => ({ type: 'page', id: title, title, sub: 'Seite öffnen', url }));
     return [...pages, ...results];
   }, [q, results]);

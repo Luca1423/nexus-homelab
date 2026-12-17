@@ -8,6 +8,7 @@ import { api } from '../api.js';
 import { Modal, toast } from '../components/ui.jsx';
 import ImagePicker from '../components/ImagePicker.jsx';
 import RatingPicker from '../components/RatingPicker.jsx';
+import { moduleOn } from '../modules.js';
 import { WD_SHORT, WD_LONG, addDays, fmtDay, isoWeek, relDay, todayIso, weekStart, weekdayOf } from '../planner.js';
 
 // Essen: weekly meal plan (grid like the Planer), recipes with import and cooking mode, shopping list
@@ -112,7 +113,7 @@ function PlanEntryModal({ entry, onClose, onDone }) {
     try {
       const r = await api.post(`/api/food/plan/${entry.id}/cooked`, { cooked: !e.cooked });
       setE(r); onDone();
-      toast(r.cooked ? 'Gekocht – im Tagebuch eingetragen' : 'Zurückgenommen');
+      toast(!r.cooked ? 'Zurückgenommen' : moduleOn('journal') ? 'Gekocht – im Tagebuch eingetragen' : 'Als gekocht markiert');
     } catch (err) { toast(err.message, true); }
   };
   return (
@@ -136,7 +137,7 @@ function PlanEntryModal({ entry, onClose, onDone }) {
         {!e.recipe_id && <label className="field"><span>Titel</span><input defaultValue={e.title || ''} onBlur={(x) => x.target.value.trim() && x.target.value !== e.title && save({ title: x.target.value })} /></label>}
         <label className="field"><span>Notiz</span><input defaultValue={e.note || ''} placeholder="z. B. „Reste für Mittwoch mitkochen“" onBlur={(x) => x.target.value !== (e.note || '') && save({ note: x.target.value })} /></label>
         {e.prep_note && <div className="fd-prep"><Clock size={14} /> Am Vortag: {e.prep_note}</div>}
-        {e.cooked && <p className="hint">Gekocht – steht im Tagebuch unter {fmtDay(e.date)}.</p>}
+        {e.cooked && moduleOn('journal') && <p className="hint">Gekocht – steht im Tagebuch unter {fmtDay(e.date)}.</p>}
       </div>
     </Modal>
   );
@@ -765,7 +766,7 @@ function Checkout({ list, items, onClose, onDone }) {
   const checked = items.filter((i) => i.checked_at);
   const priced = checked.reduce((s, i) => s + (i.price || 0), 0);
   const [v, setV] = useState({
-    store: pref.get('store', ''), amount: priced ? fmtNum(priced) : '', date: todayIso(), book: pref.get('book', '1') === '1',
+    store: pref.get('store', ''), amount: priced ? fmtNum(priced) : '', date: todayIso(), book: moduleOn('finance') && pref.get('book', '1') === '1',
   });
   const [stores, setStores] = useState([]);
   useEffect(() => { api.get('/api/food/trips').then((t) => setStores([...new Set(t.map((x) => x.store).filter(Boolean))])).catch(() => {}); }, []);
@@ -774,7 +775,7 @@ function Checkout({ list, items, onClose, onDone }) {
     try {
       const r = await api.post(`/api/food/lists/${list.id}/checkout`, { store: v.store, amount: v.book ? amount : null, book: v.book, date: v.date });
       if (v.store) pref.set('store', v.store);
-      pref.set('book', v.book ? '1' : '0');
+      if (moduleOn('finance')) pref.set('book', v.book ? '1' : '0');
       toast(r.booked ? `${money(amount)} bei ${v.store || list.name} in Finanzen gebucht` : 'Einkauf abgeschlossen');
       onDone(r.items); onClose();
     } catch (e) { toast(e.message, true); }
@@ -789,7 +790,7 @@ function Checkout({ list, items, onClose, onDone }) {
         <label className="field"><span>Laden</span><input value={v.store} onChange={(e) => setV({ ...v, store: e.target.value })} list="fd-stores" placeholder="z. B. Rewe, Aldi, Edeka" autoFocus />
           <datalist id="fd-stores">{stores.map((s) => <option key={s} value={s} />)}</datalist>
         </label>
-        <label className="check"><input type="checkbox" checked={v.book} onChange={(e) => setV({ ...v, book: e.target.checked })} /> In Finanzen als Ausgabe buchen (Kategorie Lebensmittel)</label>
+        {moduleOn('finance') && <label className="check"><input type="checkbox" checked={v.book} onChange={(e) => setV({ ...v, book: e.target.checked })} /> In Finanzen als Ausgabe buchen (Kategorie Lebensmittel)</label>}
         {v.book && (
           <>
             <div className="fd-2">

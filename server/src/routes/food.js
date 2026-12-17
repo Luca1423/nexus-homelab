@@ -3,6 +3,7 @@ import { db, getSetting, setSetting } from '../db.js';
 import { HttpError, ah, isDate, isoDay, text } from '../util.js';
 import { importImage } from './files.js';
 import { bookExpense } from './finance.js';
+import { moduleOn } from '../modules.js';
 
 // Essen: recipes (with import from recipe sites), a weekly meal plan and shopping lists.
 // Shopping lists are rows in task_lists with kind 'shopping'; their items live in shopping_items.
@@ -652,7 +653,7 @@ foodRouter.post('/food/plan/:id/cooked', (req, res) => {
   db.transaction(() => {
     if (cooked && !p.cooked_at) {
       let mealId = null;
-      if (req.body?.journal !== false) {
+      if (req.body?.journal !== false && moduleOn('journal')) {
         try {
           const title = p.recipe_id ? db.prepare('SELECT title FROM recipes WHERE id = ?').get(p.recipe_id)?.title : p.title;
           const sort = (db.prepare('SELECT MAX(sort) AS m FROM journal_meals WHERE date = ?').get(p.date).m ?? -1) + 1;

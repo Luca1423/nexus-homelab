@@ -3,6 +3,7 @@ import snmp from 'net-snmp';
 import { db, getSetting, ALERT_DEFAULTS } from './db.js';
 import { HttpError } from './util.js';
 import { alert, checkPing } from './monitor.js';
+import { moduleJob } from './modules.js';
 
 // ---------- SNMP helpers ----------
 
@@ -252,8 +253,9 @@ export async function checkAllNetDevices() {
 }
 
 export function startNetMonitor() {
-  setTimeout(() => checkAllNetDevices().catch(console.error), 5000);
-  setInterval(() => checkAllNetDevices().catch(console.error), CHECK_INTERVAL);
+  const run = moduleJob('network', () => checkAllNetDevices().catch(console.error));
+  setTimeout(run, 5000);
+  setInterval(run, CHECK_INTERVAL);
 }
 
 // ---------- Network scan ----------

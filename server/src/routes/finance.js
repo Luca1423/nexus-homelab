@@ -3,6 +3,7 @@ import { db, getSetting, setSetting, ALERT_DEFAULTS } from '../db.js';
 import { sendNtfy } from '../ntfy.js';
 import { sendMail } from '../mailer.js';
 import { HttpError, DATE_RE, isoDay, text } from '../util.js';
+import { moduleJob } from '../modules.js';
 
 // Finanzen: a plain expense book. Every row is money spent, with a category; no accounts, no income.
 // Amounts are stored positive in euros. Tagebuch, Essen, Reisen and Wunschliste book into this table too
@@ -184,7 +185,7 @@ financeRouter.post('/finance/reminder/test', async (req, res, next) => {
 });
 
 export function startFinance() {
-  const remind = () => { try { checkReminder(); } catch (e) { console.error('Finanzen: Erinnerung fehlgeschlagen', e); } };
+  const remind = moduleJob('finance', () => { try { checkReminder(); } catch (e) { console.error('Finanzen: Erinnerung fehlgeschlagen', e); } });
   setTimeout(remind, 30 * 1000);
   setInterval(remind, 5 * 60 * 1000);
 }

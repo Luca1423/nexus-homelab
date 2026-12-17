@@ -6,6 +6,7 @@ import {
 import { api } from '../api.js';
 import { Modal, toast, copyText } from '../components/ui.jsx';
 import ImagePicker from '../components/ImagePicker.jsx';
+import { moduleOn } from '../modules.js';
 import { addDays, fmtDay, todayIso } from '../planner.js';
 
 // Wunschliste: things to buy some day. Paste a shop link and title, picture and price come along; the price is
@@ -234,8 +235,8 @@ function WishModal({ wish, meta, onClose, onSaved, onDeleted, onBought }) {
             <div className="wl-box">
               <b>Gekauft am {fmtDay(wish.bought_at, { day: 'numeric', month: 'numeric', year: 'numeric' })}{wish.bought_price != null ? ` für ${money(wish.bought_price, wish.currency)}` : ''}</b>
               <div className="row wrap" style={{ gap: 8, marginTop: 6 }}>
-                {wish.fin_tx_id && <Link className="badge ok" to="/finance/transactions">in Finanzen gebucht</Link>}
-                {wish.inventory_id && <Link className="badge ok" to={`/inventory?q=${encodeURIComponent(wish.title)}`}>im Inventar</Link>}
+                {wish.fin_tx_id && moduleOn('finance') && <Link className="badge ok" to="/finance/transactions">in Finanzen gebucht</Link>}
+                {wish.inventory_id && moduleOn('inventory') && <Link className="badge ok" to={`/inventory?q=${encodeURIComponent(wish.title)}`}>im Inventar</Link>}
               </div>
             </div>
           )}
@@ -250,8 +251,8 @@ function WishModal({ wish, meta, onClose, onSaved, onDeleted, onBought }) {
 function BoughtModal({ wish, meta, onClose, onSaved }) {
   const [v, setV] = useState(() => ({
     price: fmtMoneyInput(wish.price), date: todayIso(), shop: wish.shop || '',
-    book: pref.get('book', '1') === '1', category: pref.get('category', 'Shopping'),
-    inventory: meta.boards.length > 0 && pref.get('inventory', '1') === '1', board_id: Number(pref.get('board', '')) || meta.boards[0]?.id || '', warranty: addDays(todayIso(), 730), location: '',
+    book: moduleOn('finance') && pref.get('book', '1') === '1', category: pref.get('category', 'Shopping'),
+    inventory: moduleOn('inventory') && meta.boards.length > 0 && pref.get('inventory', '1') === '1', board_id: Number(pref.get('board', '')) || meta.boards[0]?.id || '', warranty: addDays(todayIso(), 730), location: '',
   }));
   const set = (patch) => setV((x) => ({ ...x, ...patch }));
   const go = async () => {
@@ -263,9 +264,9 @@ function BoughtModal({ wish, meta, onClose, onSaved }) {
         book: v.book ? { category: v.category } : null,
         inventory: v.inventory ? { board_id: v.board_id, warranty_until: v.warranty || null, location: v.location } : null,
       });
-      pref.set('book', v.book ? '1' : '0');
+      if (moduleOn('finance')) pref.set('book', v.book ? '1' : '0');
       if (v.book) pref.set('category', v.category);
-      pref.set('inventory', v.inventory ? '1' : '0');
+      if (moduleOn('inventory')) pref.set('inventory', v.inventory ? '1' : '0');
       if (v.inventory) pref.set('board', String(v.board_id));
       toast(['Gekauft', r.fin_tx_id && `${money(price, wish.currency)} gebucht`, r.inventory_id && 'im Inventar'].filter(Boolean).join(' · '));
       onSaved(r); onClose();
@@ -283,13 +284,13 @@ function BoughtModal({ wish, meta, onClose, onSaved }) {
           <label className="field"><span>Am</span><input type="date" value={v.date} onChange={(e) => set({ date: e.target.value })} /></label>
           <label className="field"><span>Bei</span><input value={v.shop} onChange={(e) => set({ shop: e.target.value })} /></label>
         </div>
-        <label className="check"><input type="checkbox" checked={v.book} onChange={(e) => set({ book: e.target.checked })} /> In Finanzen als Ausgabe buchen</label>
+        {moduleOn('finance') && <label className="check"><input type="checkbox" checked={v.book} onChange={(e) => set({ book: e.target.checked })} /> In Finanzen als Ausgabe buchen</label>}
         {v.book && (
           <div className="fd-2">
             <label className="field"><span>Kategorie</span><input value={v.category} list="wl-expcats" onChange={(e) => set({ category: e.target.value })} /><datalist id="wl-expcats">{EXPENSE_CATS.map((c) => <option key={c} value={c} />)}</datalist></label>
           </div>
         )}
-        <label className="check"><input type="checkbox" checked={v.inventory} disabled={!meta.boards.length} onChange={(e) => set({ inventory: e.target.checked })} /> Ins Inventar übernehmen (mit Garantie-Erinnerung)</label>
+        {moduleOn('inventory') && <label className="check"><input type="checkbox" checked={v.inventory} disabled={!meta.boards.length} onChange={(e) => set({ inventory: e.target.checked })} /> Ins Inventar übernehmen (mit Garantie-Erinnerung)</label>}
         {v.inventory && (
           <div className="fd-3">
             <label className="field"><span>Board</span><select value={v.board_id} onChange={(e) => set({ board_id: Number(e.target.value) })}>{meta.boards.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}</select></label>

@@ -6,6 +6,7 @@ import { sendMail } from '../mailer.js';
 import { parseWindows } from '../maintenance.js';
 import { allNodeWindows } from '../pvemaint.js';
 import { HttpError, ah, isDate, isoDay, text, optDate } from '../util.js';
+import { moduleJob, urlFilter } from '../modules.js';
 
 // Planer: tasks in lists, own calendar events, and read-only calendar layers built from what the
 // portal already knows (fixed costs, saving goals, warranties, trips, maintenance windows), plus
@@ -602,7 +603,8 @@ export function agenda(from, to, { layers, projected = true } = {}) {
       items.push({ key: `prep:${p.date}:${p.title}`, source: 'food', kind: 'layer', date: addDays(p.date, -1), title: `Vorbereiten: ${p.prep_note}`, sub: `für ${p.title}`, color: SOURCE_COLOR.food, url: `/food?date=${p.date}` });
     }
   }
-  return items.sort((a, b) => a.date.localeCompare(b.date) || (a.time ? 1 : 0) - (b.time ? 1 : 0) || (a.time || '').localeCompare(b.time || '') || (a.order || '').localeCompare(b.order || '') || a.title.localeCompare(b.title, 'de'));
+  // layers of modules that are switched off (trips, meals, warranties …) stay out, also of the calendar feed
+  return items.filter(urlFilter()).sort((a, b) => a.date.localeCompare(b.date) || (a.time ? 1 : 0) - (b.time ? 1 : 0) || (a.time || '').localeCompare(b.time || '') || (a.order || '').localeCompare(b.order || '') || a.title.localeCompare(b.title, 'de'));
 }
 
 // ---------- router ----------
@@ -1032,13 +1034,13 @@ function checkReminders(now = new Date()) {
 }
 
 export function startPlanner() {
-  const remind = () => { try { checkReminders(); } catch (e) { console.error('Planer: Erinnerung fehlgeschlagen', e); } };
+  const remind = moduleJob('planner', () => { try { checkReminders(); } catch (e) { console.error('Planer: Erinnerung fehlgeschlagen', e); } });
   setTimeout(remind, 50 * 1000);
   setInterval(remind, 60 * 1000);
-  const waste = () => refreshWaste().catch((e) => {
+  const waste = moduleJob('planner', () => refreshWaste().catch((e) => {
     console.error('Planer: Abfallkalender', e.message);
     setSetting('planner_waste_state', { ...getSetting('planner_waste_state', {}), error: e.message });
-  });
+  }));
   setTimeout(waste, 70 * 1000);
   setInterval(waste, 12 * 3600 * 1000);
 }

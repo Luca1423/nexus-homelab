@@ -15,6 +15,7 @@ import { useTheme } from '../components/Layout.jsx';
 import { Viewer } from './Photos.jsx';
 import { TodayPanel, TodayPage } from '../components/TravelToday.jsx';
 import { todayIso } from '../planner.js';
+import { moduleOn } from '../modules.js';
 
 // ---------- constants & helpers ----------
 
@@ -2294,12 +2295,12 @@ function CostsView({ trip, onEdit, reload, openExpense }) {
             ))}
           </div>
 
-          <div className="tr-fin-bar">
+          {moduleOn('finance') && <div className="tr-fin-bar">
             <Bank size={17} />
             <span><strong>Finanzen</strong><small>{inFinance ? `${money(inFinance)} schon gebucht` : 'Noch nichts gebucht'}{openCount ? ` · ${openCount} Posten offen` : ''}</small></span>
             <span className="spacer" />
             {openCount > 0 && <button className="btn sm primary" onClick={() => setModal(true)}>Übernehmen</button>}
-          </div>
+          </div>}
 
           <div className="tr-cost-list">
             {[...rows].sort((a, b) => (a.date || '').localeCompare(b.date || '') || b.cost - a.cost).map((r) => (
@@ -2519,7 +2520,7 @@ function ReviewView({ trip }) {
               </div>
             </>
           )}
-          {!r.journal.length && status.kind !== 'upcoming' && <p className="tr-hint"><BookOpen size={14} /> Für diese Tage gibt es keinen Tagebuch-Eintrag. Was du unterwegs im <Link to={`/journal/${trip.start_date}`}>Tagebuch</Link> schreibst, erscheint hier.</p>}
+          {!r.journal.length && status.kind !== 'upcoming' && moduleOn('journal') && <p className="tr-hint"><BookOpen size={14} /> Für diese Tage gibt es keinen Tagebuch-Eintrag. Was du unterwegs im <Link to={`/journal/${trip.start_date}`}>Tagebuch</Link> schreibst, erscheint hier.</p>}
 
           {groups.length > 0 && (
             <>

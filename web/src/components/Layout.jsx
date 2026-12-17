@@ -1,51 +1,23 @@
 import { Component, Suspense, lazy, useEffect, useState } from 'react';
-import { NavLink, Outlet, useLocation } from 'react-router-dom';
+import { Link, NavLink, Outlet, useLocation } from 'react-router-dom';
 import {
-  LayoutDashboard, Cpu, Globe, Server, FileText, Network, Package, FolderOpen, Settings, LogOut, Sun, Moon, Menu,
-  PanelLeftClose, PanelLeftOpen, Images, Search, Clapperboard, Wallet, Plane, Music, NotebookPen, CalendarCheck, ChevronDown, CookingPot, Gift, Gamepad2, Brush,
+  LayoutDashboard, Settings, LogOut, Sun, Moon, Menu, PanelLeftClose, PanelLeftOpen, Search, ChevronDown,
 } from 'lucide-react';
 import { api } from '../api.js';
 import { ToastHost } from './ui.jsx';
 import CommandPalette from './CommandPalette.jsx';
 import NexusLogo from './NexusLogo.jsx';
+import { MODULE, MODULES, loadModules, moduleOfUrl, useModulesOff } from '../modules.js';
 import { effectiveTheme, setMode, syncAppearance } from '../theme.js';
 
 const MiniPlayer = lazy(() => import('./MiniPlayer.jsx'));
 
-// sidebar categories; each one can be folded away (remembered per device)
+// sidebar categories; each one can be folded away (remembered per device). The tabs come from modules.js
+const tabs = (section) => MODULES.filter((m) => m.section === section).map((m) => ({ id: m.id, to: `/${m.id}`, label: m.label, icon: m.icon }));
 const NAV = [
-  { section: 'Übersicht', items: [
-    { to: '/', label: 'Dashboard', icon: LayoutDashboard, end: true },
-    { to: '/planner', label: 'Planer', icon: CalendarCheck },
-  ] },
-  { section: 'Alltag', items: [
-    { to: '/finance', label: 'Finanzen', icon: Wallet },
-    { to: '/food', label: 'Essen', icon: CookingPot },
-    { to: '/wishlist', label: 'Wunschliste', icon: Gift },
-    { to: '/travel', label: 'Reisen', icon: Plane },
-    { to: '/journal', label: 'Tagebuch', icon: NotebookPen },
-  ] },
-  { section: 'Medien', items: [
-    { to: '/photos', label: 'Fotos', icon: Images },
-    { to: '/media', label: 'Filme & Serien', icon: Clapperboard },
-    { to: '/games', label: 'Spiele', icon: Gamepad2 },
-    { to: '/music', label: 'Musik', icon: Music },
-    { to: '/draw', label: 'Zeichnen', icon: Brush },
-  ] },
-  { section: 'Homelab', items: [
-    { to: '/proxmox', label: 'Proxmox', icon: Cpu },
-    { to: '/services', label: 'Dienste', icon: Globe },
-    { to: '/network', label: 'Netzwerk', icon: Network },
-    { to: '/rack', label: 'Serverschrank', icon: Server },
-    { to: '/inventory', label: 'Inventar', icon: Package },
-  ] },
-  { section: 'Ablage', items: [
-    { to: '/docs', label: 'Dokumente', icon: FileText },
-    { to: '/files', label: 'Dateien', icon: FolderOpen },
-  ] },
-  { section: 'System', items: [
-    { to: '/settings', label: 'Einstellungen', icon: Settings },
-  ] },
+  { section: 'Übersicht', items: [{ to: '/', label: 'Dashboard', icon: LayoutDashboard, end: true }, ...tabs('Übersicht')] },
+  ...['Alltag', 'Medien', 'Homelab', 'Ablage'].map((section) => ({ section, items: tabs(section) })),
+  { section: 'System', items: [{ to: '/settings', label: 'Einstellungen', icon: Settings }] },
 ];
 const isActive = (item, path) => (item.end ? path === item.to : path === item.to || path.startsWith(`${item.to}/`));
 
@@ -72,6 +44,18 @@ class PageBoundary extends Component {
   }
 }
 
+// shown in place of a page whose module is off (old link, bookmark, shortcut of the Android app)
+function ModuleOff({ id }) {
+  const m = MODULE[id];
+  return (
+    <div className="card empty">
+      <m.icon size={28} />
+      <div>Das Modul „{m.label}“ ist ausgeschaltet.</div>
+      <Link className="btn sm" style={{ marginTop: 12 }} to="/settings/modules">Module verwalten</Link>
+    </div>
+  );
+}
+
 export function useTheme() {
   const [theme, setTheme] = useState(effectiveTheme);
   useEffect(() => {
@@ -87,13 +71,15 @@ export function useTheme() {
 
 export default function Layout({ user, onLogout }) {
   const [theme, toggleTheme] = useTheme();
-  useEffect(() => { syncAppearance(); }, []);
+  useEffect(() => { syncAppearance(); loadModules(); }, []);
+  const off = useModulesOff();
   const [open, setOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(() => { try { return localStorage.getItem('hl-sidebar') === 'collapsed'; } catch { return false; } });
   const location = useLocation();
-  const fullBleed = /^\/services\/\d+\/view/.test(location.pathname) || /^\/draw\/\d+/.test(location.pathname);
+  const pageModule = moduleOfUrl(location.pathname);
+  const fullBleed = !off.has(pageModule) && (/^\/services\/\d+\/view/.test(location.pathname) || /^\/draw\/\d+/.test(location.pathname));
   const wide = location.pathname === '/';
-  const immersive = location.pathname.startsWith('/music');
+  const immersive = location.pathname.startsWith('/music') && !off.has(pageModule);
   const [searching, setSearching] = useState(false);
   const [folded, setFolded] = useState(() => { try { return JSON.parse(localStorage.getItem('hl-nav-folded') || '[]'); } catch { return []; } });
   const toggleSection = (name) => setFolded((f) => {
@@ -146,7 +132,9 @@ export default function Layout({ user, onLogout }) {
           {NAV.map((group) => {
             // a folded category still shows the page you are on; the icon-only sidebar shows everything
             const isFolded = !collapsed && folded.includes(group.section);
-            const items = isFolded ? group.items.filter((item) => isActive(item, location.pathname)) : group.items;
+            const shown = group.items.filter((item) => !off.has(item.id));
+            if (!shown.length) return null;
+            const items = isFolded ? shown.filter((item) => isActive(item, location.pathname)) : shown;
             return (
               <div key={group.section} className={`nav-group ${isFolded ? 'folded' : ''}`}>
                 <button type="button" className="nav-section" onClick={() => toggleSection(group.section)} aria-expanded={!isFolded}
@@ -181,10 +169,11 @@ export default function Layout({ user, onLogout }) {
         </div>
         <main className={`content ${fullBleed ? 'full' : ''} ${wide ? 'wide' : ''} ${immersive ? 'immersive' : ''}`}>
           <PageBoundary path={location.pathname}>
-            <Suspense fallback={<div className="page-loading"><div className="spinner" /></div>}><Outlet context={{ user }} /></Suspense>
+            {off.has(pageModule) ? <ModuleOff id={pageModule} />
+              : <Suspense fallback={<div className="page-loading"><div className="spinner" /></div>}><Outlet context={{ user }} /></Suspense>}
           </PageBoundary>
         </main>
-        {!fullBleed && <Suspense fallback={null}><MiniPlayer /></Suspense>}
+        {!fullBleed && !off.has('music') && <Suspense fallback={null}><MiniPlayer /></Suspense>}
       </div>
       <ToastHost />
       {searching && <CommandPalette onClose={() => setSearching(false)} />}

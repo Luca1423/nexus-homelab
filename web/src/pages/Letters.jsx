@@ -9,6 +9,7 @@ import { toast, copyText } from '../components/ui.jsx';
 import { relative, daysUntil } from '../format.js';
 import LetterScanner, { REMIND } from '../components/LetterScanner.jsx';
 import DocsTabs from '../components/DocsTabs.jsx';
+import { moduleOn } from '../modules.js';
 
 const dmy = (iso, opts = { day: '2-digit', month: '2-digit', year: 'numeric' }) => (iso ? new Date(`${iso}T00:00:00`).toLocaleDateString('de-DE', opts) : '');
 const dueText = (iso) => {
@@ -181,7 +182,7 @@ function LetterDetail({ id, letters, categories, onChanged, onDeleted }) {
                 <CalendarClock size={16} />
                 <span>{l.status === 'done' ? 'Frist erledigt' : dueText(l.due_date)}</span>
                 <div className="spacer" />
-                {l.task_id && <Link to={`/planner/tasks?task=${l.task_id}`} className="btn sm ghost"><Link2 size={13} /> Im Planer</Link>}
+                {l.task_id && moduleOn('planner') && <Link to={`/planner/tasks?task=${l.task_id}`} className="btn sm ghost"><Link2 size={13} /> Im Planer</Link>}
               </div>
             )}
           </div>

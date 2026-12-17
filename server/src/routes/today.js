@@ -2,6 +2,7 @@ import express from 'express';
 import { db } from '../db.js';
 import { agenda, addDays } from './planner.js';
 import { isoDay } from '../util.js';
+import { modulesOff, urlFilter } from '../modules.js';
 
 // One request for the dashboard's "Heute" card: what today holds across the life pages.
 // Every part is optional: a missing table or a failing module only drops that part.
@@ -32,7 +33,8 @@ function journalInfo(today) {
 todayRouter.get('/dashboard/today', (req, res) => {
   const today = isoDay();
   const tomorrow = addDays(today, 1);
-  const items = safe(() => agenda(today, tomorrow, { projected: false }), []);
+  const off = new Set(modulesOff());
+  const items = off.has('planner') ? [] : safe(() => agenda(today, tomorrow, { projected: false }), []);
   const on = (d) => items.filter((i) => i.date === d);
 
   const tasksToday = on(today).filter((i) => i.kind === 'task');
@@ -60,6 +62,7 @@ todayRouter.get('/dashboard/today', (req, res) => {
       deadlines.push({ kind: 'warranty', title: `Garantie: ${w.name}`, date: w.warranty_until, days: daysBetween(today, w.warranty_until), url: '/inventory' });
     }
   });
+  deadlines.splice(0, Infinity, ...deadlines.filter(urlFilter()));
   deadlines.sort((a, b) => a.days - b.days);
 
   const trip = safe(() => {
@@ -89,11 +92,11 @@ todayRouter.get('/dashboard/today', (req, res) => {
     tasks: { open: tasksToday.filter((t) => !t.done).length, done: tasksToday.filter((t) => t.done).length, overdue, next: tasksToday.find((t) => !t.done)?.title || null },
     events,
     waste,
-    meals,
-    shopping,
+    meals: off.has('food') ? [] : meals,
+    shopping: off.has('food') ? null : shopping,
     deadlines: deadlines.slice(0, 5),
-    journal: safe(() => journalInfo(today), null),
-    trip,
-    wishes,
+    journal: off.has('journal') ? null : safe(() => journalInfo(today), null),
+    trip: off.has('travel') ? null : trip,
+    wishes: off.has('wishlist') ? 0 : wishes,
   });
 });

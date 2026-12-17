@@ -11,6 +11,7 @@ import { usePoll, toast } from './ui.jsx';
 import { CardHead, FitList } from './DashWidgets.jsx';
 import { bytes, date, duration, money, pct, pctText } from '../format.js';
 import { todayIso } from '../planner.js';
+import { moduleOn } from '../modules.js';
 
 function Loading() {
   return <div className="empty"><div className="spinner" style={{ margin: '0 auto' }} /></div>;
@@ -100,7 +101,7 @@ export function TodayWidget({ size, hide }) {
   const facts = [];
   const meals = t.meals || [];
   const shown = (id) => !hide?.has(id);
-  if (shown('food')) facts.push(
+  if (shown('food') && moduleOn('food')) facts.push(
     <Fact key="fd" to="/food" label="Essen"
       value={meals.length ? meals.map((m) => m.label).join(', ') : 'Nichts geplant'}
       sub={[meals.length > 1 ? meals.map((m) => MEAL_LABEL[m.meal]).filter(Boolean).join(' · ') : null,

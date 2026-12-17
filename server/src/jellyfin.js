@@ -2,6 +2,7 @@ import { Agent, request } from 'undici';
 import { db, getSetting, setSetting } from './db.js';
 import { HttpError } from './util.js';
 import * as media from './media.js';
+import { moduleJob } from './modules.js';
 
 // Jellyfin (own media server) next to the Filme & Serien tab:
 // - which titles of the list are in the own library, with a link to play them there
@@ -379,7 +380,7 @@ async function dailyPush() {
 
 export function startJellyfin() {
   // the daily pass right after a sync, so the library it compares against is current
-  const run = () => { if (isConfigured()) sync().then(dailyPush).catch((e) => console.error(e)); };
+  const run = moduleJob('media', () => { if (isConfigured()) sync().then(dailyPush).catch((e) => console.error(e)); });
   setTimeout(run, 90000);
   setInterval(run, SYNC_EVERY);
 }

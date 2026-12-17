@@ -2,6 +2,26 @@
 
 Dokumentation, Monitoring und Verwaltung für Homelab und mehr: Proxmox-Monitoring mit VM-Steuerung, Dienste mit Uptime-Checks und Einbettung, visueller Serverschrank, Dokumentation mit PDF-Export, Netzwerk/IP-Doku, Inventar, Dateiablage und E-Mail-Benachrichtigungen.
 
+![Dashboard mit Terminen, Wetter, Essensplan, Finanzen und Homelab-Status](docs/screenshots/dashboard.webp)
+
+<details>
+<summary><b>Mehr Bilder</b></summary>
+
+| | |
+|---|---|
+| **Proxmox**<br>![Proxmox-Cluster mit VMs und Containern](docs/screenshots/proxmox.webp) | **Serverschrank**<br>![Serverschrank mit Geräten und Kabeln](docs/screenshots/serverschrank.webp) |
+| **Planer**<br>![Wochenansicht mit Aufgaben und Terminen](docs/screenshots/planer.webp) | **Essen**<br>![Wochenplan mit Rezepten](docs/screenshots/essen.webp) |
+| **Reisen**<br>![Reiseplan mit Karte](docs/screenshots/reisen.webp) | **Dunkles Design**<br>![Dashboard im dunklen Design](docs/screenshots/dashboard-dunkel.webp) |
+
+<p>
+<img src="docs/screenshots/handy-dashboard.webp" width="260" alt="Dashboard am Handy">
+<img src="docs/screenshots/handy-einkauf.webp" width="260" alt="Einkaufsliste am Handy">
+</p>
+
+</details>
+
+Alle Bilder zeigen erfundene Beispieldaten. Kartendaten: © [OpenStreetMap-Mitwirkende](https://www.openstreetmap.org/copyright).
+
 > **Gut zu wissen**
 > - Die Oberfläche gibt es bisher nur auf Deutsch, Feiertage und Müllabfuhr nur für Deutschland.
 > - Es gibt ein einziges Konto, keine getrennten Benutzer.
@@ -27,6 +47,12 @@ docker compose up -d --build
 ```
 
 Danach im Browser `http://<IP-des-Servers>` öffnen und **gleich** das Admin-Konto anlegen: Bis dahin kann das jeder im Netz tun. Adressen und Schlüssel deiner Dienste trägst du unter *Einstellungen* ein. Alles ist optional.
+
+## Module
+
+Nexus bringt 18 Module mit: Planer, Finanzen, Essen, Wunschliste, Reisen, Tagebuch, Fotos, Filme & Serien, Spiele, Musik, Zeichnen, Proxmox, Dienste, Netzwerk, Serverschrank, Inventar, Dokumente und Dateien. Was du nicht brauchst, schaltest du unter *Einstellungen → Module* aus. Es verschwindet dann aus Seitenleiste, Suche, Dashboard und Einstellungen, und seine Prüfungen und Meldungen pausieren. Gelöscht wird nichts: Nach dem Einschalten ist alles wieder da.
+
+![Module ein- und ausschalten](docs/screenshots/module.webp)
 
 ## Bedienung
 

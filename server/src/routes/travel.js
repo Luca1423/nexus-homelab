@@ -12,6 +12,7 @@ import * as openverse from '../openverse.js';
 import { tipsFor, currencyOf, localWeather } from '../travelTips.js';
 import { nearby, parseBox, wikiInfo } from '../nearby.js';
 import { bookExpense } from './finance.js';
+import { moduleJob } from '../modules.js';
 
 // Travel planning: trips with a day-by-day plan (places and activities), bookings (stays and transport),
 // a packing list and costs. Dates are ISO strings (YYYY-MM-DD), times HH:MM, amounts in euros.
@@ -1108,7 +1109,7 @@ travelRouter.post('/travel/reminder/test', ah(async (req, res) => {
 }));
 
 export function startTravel() {
-  const run = () => { try { checkReminders(); } catch (e) { console.error('Reisen: Erinnerung fehlgeschlagen', e); } };
+  const run = moduleJob('travel', () => { try { checkReminders(); } catch (e) { console.error('Reisen: Erinnerung fehlgeschlagen', e); } });
   setTimeout(run, 40 * 1000);
   setInterval(run, 5 * 60 * 1000);
 }

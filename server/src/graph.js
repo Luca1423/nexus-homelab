@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { db, getSetting, FILES_DIR } from './db.js';
 import { isConfigured, overview } from './proxmox.js';
+import { moduleOn, urlFilter } from './modules.js';
 
 // Everything the portal knows about, in one shape, for the global search and the cross-references.
 // Relations are derived, not stored: same IP or hostname, the same inventory item, a switch port, or a mention in a doc.
@@ -9,7 +10,7 @@ import { isConfigured, overview } from './proxmox.js';
 // one Proxmox overview shared by all requests for a short while
 let pveCache = { at: 0, value: null };
 async function pveOverview() {
-  if (!isConfigured()) return null;
+  if (!isConfigured() || !moduleOn('proxmox')) return null;
   if (Date.now() - pveCache.at < 30000) return pveCache.value;
   try {
     pveCache = { at: Date.now(), value: await overview() };
@@ -176,7 +177,7 @@ export async function entities() {
       body: l.ocr_text || l.notes || '', text: [l.title, l.sender, l.category, l.notes, l.ocr_text].filter(Boolean).join(' '),
     });
   }
-  return out;
+  return out.filter(urlFilter());
 }
 
 // ---------- Search ----------
@@ -222,7 +223,7 @@ export async function search(query) {
     if ((e.type === 'doc' || e.type === 'journal' || e.type === 'letter') && !title.includes(q)) hit.snippet = snippet(e.body, words[0]);
     scored.push(hit);
   }
-  for (const f of filesMatching(q)) scored.push({ ...f, score: f.title.toLowerCase().startsWith(q) ? 70 : 40 });
+  if (moduleOn('files')) for (const f of filesMatching(q)) scored.push({ ...f, score: f.title.toLowerCase().startsWith(q) ? 70 : 40 });
   return scored.sort((a, b) => b.score - a.score || a.title.localeCompare(b.title, 'de')).slice(0, 40);
 }
 

@@ -8,6 +8,7 @@ import { db, getSetting, DATA_DIR, ALERT_DEFAULTS } from './db.js';
 import { HttpError } from './util.js';
 import { sendMail } from './mailer.js';
 import { sendNtfy } from './ntfy.js';
+import { moduleJob } from './modules.js';
 
 // Films and series: search and details come from TMDB, ratings from the daily IMDb dataset.
 // The list of titles, the own rating and the watched episodes live in homelab.db; the IMDb ratings
@@ -855,11 +856,12 @@ export function startMedia() {
   setInterval(() => { try { pruneImages(); } catch (e) { console.error('Bild-Cache:', e.message); } }, 6 * 3600000);
   const run = (fn) => Promise.resolve().then(fn).catch((e) => console.error(e));
   // the dataset is renewed once a day; the ETag avoids downloading it again when nothing changed
-  setTimeout(() => {
+  setTimeout(moduleJob('media', () => {
     const s = imdbStatus();
     if (!s.count || !s.checkedAt || Date.now() - s.checkedAt > 20 * 3600000) run(() => refreshImdb());
-  }, 30000);
-  setInterval(() => run(() => refreshImdb()), 6 * 3600000);
-  setTimeout(() => run(refreshStale), 60000);
-  setInterval(() => run(refreshStale), 3600000);
+  }), 30000);
+  setInterval(moduleJob('media', () => run(() => refreshImdb()), { onEnable: false }), 6 * 3600000);
+  const stale = moduleJob('media', () => run(refreshStale));
+  setTimeout(stale, 60000);
+  setInterval(stale, 3600000);
 }

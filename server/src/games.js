@@ -4,6 +4,7 @@ import { db, getSetting, DATA_DIR, ALERT_DEFAULTS } from './db.js';
 import { HttpError, isoDay } from './util.js';
 import { sendMail } from './mailer.js';
 import { sendNtfy } from './ntfy.js';
+import { moduleJob } from './modules.js';
 
 // Spiele: details, covers, time to beat and similar games come from IGDB (Twitch), the library and
 // the play time from Steam. The own list lives in homelab.db, like the films.
@@ -1210,11 +1211,13 @@ export function startGames() {
   const run = (fn) => Promise.resolve().then(fn).catch((e) => console.error('Spiele:', e.message));
   setInterval(() => { try { pruneImages(); } catch (e) { console.error('Spiele-Bild-Cache:', e.message); } }, 6 * 3600000);
   // Steam every two hours: the play time since the last time counts for that day
-  setTimeout(() => run(() => steamConfigured() && syncSteam()), 90000);
-  setInterval(() => run(() => steamConfigured() && syncSteam()), 2 * 3600000);
-  setTimeout(() => run(refreshStale), 120000);
-  setInterval(() => run(refreshStale), 3 * 3600000);
-  const release = () => new Date().getHours() >= 9 && releasesToday();
-  setTimeout(() => run(release), 150000);
-  setInterval(() => run(release), 30 * 60000);
+  const steam = moduleJob('games', () => run(() => steamConfigured() && syncSteam()));
+  setTimeout(steam, 90000);
+  setInterval(steam, 2 * 3600000);
+  const stale = moduleJob('games', () => run(refreshStale));
+  setTimeout(stale, 120000);
+  setInterval(stale, 3 * 3600000);
+  const release = moduleJob('games', () => run(() => new Date().getHours() >= 9 && releasesToday()));
+  setTimeout(release, 150000);
+  setInterval(release, 30 * 60000);
 }

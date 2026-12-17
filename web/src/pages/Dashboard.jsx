@@ -21,6 +21,7 @@ import FoodWidget from '../components/FoodWidget.jsx';
 import TravelTodayWidget from '../components/TravelToday.jsx';
 import { TodayWidget, JournalWidget, WishlistWidget, LettersWidget, ClusterWidget } from '../components/LifeWidgets.jsx';
 import { bytes, pct, pctText, relative, date, daysUntil } from '../format.js';
+import { moduleOn, urlOn, useModulesOff } from '../modules.js';
 
 const ALERT_ICON = { ok: CheckCircle2, warning: AlertTriangle, error: XCircle };
 
@@ -80,6 +81,14 @@ const WIDGETS = [
   { id: 'inventory-value', group: 'Allgemein', label: 'Inventarwert', size: 's', icon: Coins, text: 'Gesamtwert des Inventars nach Kaufpreis, aufgeteilt nach Boards' },
 ];
 const WIDGET = Object.fromEntries(WIDGETS.map((w) => [w.id, w]));
+// cards that belong to a tab disappear with it (Einstellungen → Module); the saved layout keeps their place
+const WIDGET_TAB = {
+  today: 'planner', planner: 'planner', food: 'food', journal: 'journal', finance: 'finance', wishlist: 'wishlist', letters: 'docs', travel: 'travel',
+  watching: 'media', 'games-playing': 'games', 'now-playing': 'music', photos: 'photos', immich: 'photos',
+  cluster: 'proxmox', guests: 'proxmox', storage: 'proxmox', updates: 'proxmox', 'top-guests': 'proxmox',
+  launch: 'services', uptime: 'services', certs: 'services', network: 'network', traffic: 'network', 'recent-docs': 'docs', 'inventory-value': 'inventory',
+};
+const widgetOn = (id) => !WIDGET_TAB[id] || moduleOn(WIDGET_TAB[id]);
 // a fresh dashboard: the day first, then media, then the homelab
 const DEFAULT_LAYOUT = [
   ['today', 'm'], ['weather', 's'], ['food', 's'], ['journal', 's'], ['finance', 'm'], ['letters', 's'], ['wishlist', 's'],
@@ -182,14 +191,14 @@ function AddCardModal({ layout, sections, render, onAdd, onClose }) {
   const present = new Set(layout.map((w) => w.id));
   const [q, setQ] = useState('');
   const needle = q.trim().toLowerCase();
-  const available = WIDGETS.filter((w) => !present.has(w.id) && (!needle || `${w.label} ${w.text} ${w.group}`.toLowerCase().includes(needle)));
+  const available = WIDGETS.filter((w) => !present.has(w.id) && widgetOn(w.id) && (!needle || `${w.label} ${w.text} ${w.group}`.toLowerCase().includes(needle)));
   const [selected, setSelected] = useState(available[0]?.id);
   const size = 's';
   const [target, setTarget] = useState(null);
   const pick = (w) => { setSelected(w.id); setTarget(null); };
   const card = WIDGET[selected] && !present.has(selected) ? WIDGET[selected] : null;
   const content = card && render(card.id, size);
-  const left = WIDGETS.filter((w) => !present.has(w.id)).length;
+  const left = WIDGETS.filter((w) => !present.has(w.id) && widgetOn(w.id)).length;
 
   return (
     <Modal wide className="modal-picker" title="Modul hinzufügen" onClose={onClose}>
@@ -307,6 +316,7 @@ function DashItem({ w, firstCol, lastCol, editing, dragging, bar, onDragStart, o
 
 export default function Dashboard() {
   const { user } = useOutletContext() || {};
+  useModulesOff(); // render again when a module is switched
   const [data, setData] = useState(null);
   const [pve, setPve] = useState(null);
   const [pveError, setPveError] = useState(null);
@@ -335,7 +345,7 @@ export default function Dashboard() {
 
   usePoll(() => {
     api.get('/api/dashboard').then(setData).catch(() => {});
-    api.get('/api/proxmox/overview').then((d) => { setPve(d); setPveError(null); }).catch((e) => setPveError(e));
+    if (moduleOn('proxmox')) api.get('/api/proxmox/overview').then((d) => { setPve(d); setPveError(null); }).catch((e) => setPveError(e));
   }, 15000);
 
   useEffect(() => {
@@ -348,7 +358,7 @@ export default function Dashboard() {
     const from = l.findIndex((w) => w.id === id);
     const sec = l[from].section;
     let to = from + dir;
-    while (to >= 0 && to < l.length && l[to].section !== sec) to += dir;
+    while (to >= 0 && to < l.length && (l[to].section !== sec || !widgetOn(l[to].id))) to += dir;
     if (to < 0 || to >= l.length) return l;
     const c = [...l];
     [c[from], c[to]] = [c[to], c[from]];
@@ -459,8 +469,8 @@ export default function Dashboard() {
     ...offlineNodes.map((n) => ({ text: `Node ${n.node} nicht erreichbar`, to: '/proxmox' })),
     ...netDown.map((d) => ({ text: `${d.hostname} nicht erreichbar`, to: '/network' })),
     ...fullStorage.map((s) => ({ text: `Speicher ${s.storage} fast voll`, to: '/proxmox' })),
-    ...(pveError && pveError.code !== 'not_configured' ? [{ text: 'Proxmox nicht erreichbar', to: '/settings/proxmox' }] : []),
-  ];
+    ...(pveError && pveError.code !== 'not_configured' && moduleOn('proxmox') ? [{ text: 'Proxmox nicht erreichbar', to: '/settings/proxmox' }] : []),
+  ].filter((p) => urlOn(p.to));
 
   const alertCount = data?.alerts?.length ?? 0;
   const freshError = !!data?.alerts?.some((a) => a.level === 'error' && Date.now() - a.ts < 24 * 3600e3);
@@ -485,7 +495,7 @@ export default function Dashboard() {
     // only a fresh error colours the figure; the list keeps old ones until it is cleared
     { label: 'Meldungen', to: '/settings/alerts', value: data ? String(alertCount) : '–', warn: freshError,
       sub: data?.alerts?.[0] ? `zuletzt ${relative(data.alerts[0].ts)}` : 'alles ruhig' },
-  ];
+  ].filter((x) => urlOn(x.to));
 
   const widgets = {
     today: (size) => <TodayWidget size={size} hide={new Set((layout || []).map((w) => w.id))} />,
@@ -649,7 +659,7 @@ export default function Dashboard() {
   };
 
   const timeText = now.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
-  const list = layout || [];
+  const list = (layout || []).filter((w) => widgetOn(w.id));
 
   return (
     <div className={`dash ${editing ? 'is-editing' : ''}`}>
@@ -687,7 +697,7 @@ export default function Dashboard() {
         </>
       )}
 
-      {layout && !layout.length && (
+      {layout && !list.length && !editing && (
         <div className="card empty dash-empty">
           <LayoutGrid size={28} />
           <div>Auf dem Dashboard sind noch keine Module.</div>
@@ -734,7 +744,7 @@ export default function Dashboard() {
           </section>
         );
       })}
-      {adding && <AddCardModal layout={list} sections={sections} render={(id, size) => widgets[id](size)} onAdd={addWidget} onClose={() => setAdding(false)} />}
+      {adding && <AddCardModal layout={layout || []} sections={sections} render={(id, size) => widgets[id](size)} onAdd={addWidget} onClose={() => setAdding(false)} />}
     </div>
   );
 }

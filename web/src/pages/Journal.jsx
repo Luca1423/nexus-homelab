@@ -8,6 +8,7 @@ import { api, downloadBlob } from '../api.js';
 import Editor from '../components/Editor.jsx';
 import { Modal, toast } from '../components/ui.jsx';
 import { money, relative } from '../format.js';
+import { moduleOn } from '../modules.js';
 import { addDays, isoOf, monthStart, pad, parseIso, todayIso, weekStart } from '../planner.js';
 
 // ---------- dates (local, as YYYY-MM-DD) ----------
@@ -362,7 +363,7 @@ function MealForm({ date, meal, meals, onDone, onCancel }) {
   const [busy, setBusy] = useState(false);
   const set = (patch) => setV((x) => ({ ...x, ...patch }));
   const cost = parseCost(v.cost);
-  const canBook = cost != null;
+  const canBook = cost != null && moduleOn('finance');
 
   const save = async (e) => {
     e?.preventDefault();
@@ -408,14 +409,14 @@ function MealForm({ date, meal, meals, onDone, onCancel }) {
         </div>
         <input value={v.place} onChange={(e) => set({ place: e.target.value })} placeholder={v.source === 'home' ? 'Laden (optional)' : 'Wo? (optional)'} aria-label="Ort" />
       </div>
-      <div className={`jr-meal-fin ${canBook ? '' : 'off'}`}>
+      {moduleOn('finance') && <div className={`jr-meal-fin ${canBook ? '' : 'off'}`}>
         <Wallet size={15} />
         <button type="button" role="switch" aria-checked={canBook && v.book} disabled={!canBook} className={`jr-switch ${canBook && v.book ? 'on' : ''}`} onClick={() => set({ book: !v.book })}><i /></button>
         <span className="jr-meal-fin-text">
           {cost == null ? 'Mit Betrag wird die Ausgabe in Finanzen gebucht'
             : v.book ? <>In Finanzen als <b>{categoryFor(v.source)}</b> buchen</> : 'Nicht in Finanzen buchen'}
         </span>
-      </div>
+      </div>}
       <div className="jr-meal-actions">
         {meal && <button type="button" className="jr-link danger" onClick={remove} disabled={busy}><Trash2 size={13} /> Löschen</button>}
         <span className="spacer" />
@@ -440,7 +441,7 @@ function MealsSlip({ date, meals, onChange, startOpen, onClosedEmpty }) {
         {meals.length > 0 && <span className="jr-slip-meta">{meals.length} {meals.length === 1 ? 'Eintrag' : 'Einträge'}</span>}
         {total > 0 && <span className="jr-slip-total"><Wallet size={13} /> {money(total)}</span>}
         <span className="spacer" />
-        {booked > 0 && <Link className="btn sm ghost" to="/finance/transactions" title="Buchungen in Finanzen ansehen"><span className="jr-hide-sm">In Finanzen</span> <ArrowUpRight size={14} /></Link>}
+        {booked > 0 && moduleOn('finance') && <Link className="btn sm ghost" to="/finance/transactions" title="Buchungen in Finanzen ansehen"><span className="jr-hide-sm">In Finanzen</span> <ArrowUpRight size={14} /></Link>}
         {editing !== 'new' && <button className="btn sm ghost" onClick={() => setEditing('new')}><Plus size={15} /> <span className="jr-hide-sm">Mahlzeit</span></button>}
       </header>
       <div className="jr-meals">
@@ -458,7 +459,7 @@ function MealsSlip({ date, meals, onChange, startOpen, onClosedEmpty }) {
               {m.cost != null && <span className="jr-meal-price">{money(m.cost)}</span>}
               {m.booked
                 ? <span className="jr-meal-booked" title="In Finanzen gebucht"><Wallet size={12} /> <span className="jr-hide-sm">gebucht</span></span>
-                : m.cost != null && <span className="jr-meal-open" title="Nicht in Finanzen gebucht">nicht gebucht</span>}
+                : m.cost != null && moduleOn('finance') && <span className="jr-meal-open" title="Nicht in Finanzen gebucht">nicht gebucht</span>}
             </button>
           );
         })}
@@ -617,7 +618,7 @@ function EntryEditor({ date, onSaved, onExport, lastYear }) {
           {!showFood && (
             <button className="jr-add jr-add-food" onClick={() => setFoodOpen(true)}>
               <Utensils size={16} />
-              <span><strong>Essen eintragen</strong><small>Mahlzeiten und Kosten, gekoppelt mit Finanzen</small></span>
+              <span><strong>Essen eintragen</strong><small>{moduleOn('finance') ? 'Mahlzeiten und Kosten, gekoppelt mit Finanzen' : 'Mahlzeiten und Kosten'}</small></span>
             </button>
           )}
           {!entry.work && (

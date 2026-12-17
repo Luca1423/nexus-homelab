@@ -10,6 +10,7 @@ import { startNetMonitor } from './netmon.js';
 import { HttpError } from './util.js';
 import { inMaintenance } from './maintenance.js';
 import { nodeInMaintenance, serviceNodeWindow } from './pvemaint.js';
+import { moduleJob } from './modules.js';
 
 const CHECK_INTERVAL = 60 * 1000;
 const insecure = new Agent({ connect: { rejectUnauthorized: false } });
@@ -456,10 +457,10 @@ function every(ms, fn) {
 }
 
 export function startMonitors() {
-  every(CHECK_INTERVAL, checkAllServices);
-  every(CHECK_INTERVAL, watchProxmox);
+  every(CHECK_INTERVAL, moduleJob('services', checkAllServices));
+  every(CHECK_INTERVAL, moduleJob('proxmox', watchProxmox));
   startNetMonitor();
   every(5 * 60 * 1000, watchPublicIp);
-  every(6 * 3600 * 1000, checkWarranty);
+  every(6 * 3600 * 1000, moduleJob('inventory', checkWarranty));
   every(3600 * 1000, housekeeping);
 }

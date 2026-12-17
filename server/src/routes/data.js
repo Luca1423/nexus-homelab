@@ -5,6 +5,7 @@ import { checkService, hourlyBuckets, pingHost } from '../monitor.js';
 import { checkNetDevice, startScan, scanStatus } from '../netmon.js';
 import { maintenanceInfo, normalizeWindows, inMaintenance } from '../maintenance.js';
 import { serviceNodeWindow } from '../pvemaint.js';
+import { modulesOff } from '../modules.js';
 
 export const dataRouter = express.Router();
 
@@ -518,12 +519,13 @@ dataRouter.delete('/alerts', (req, res) => {
 
 dataRouter.get('/dashboard', (req, res) => {
   const soon = new Date(Date.now() + 60 * 86400000).toISOString().slice(0, 10);
+  const off = new Set(modulesOff());
   res.json({
-    services: db.prepare('SELECT id, name, url, icon, status, latency, embed, paused, maintenance, check_type, check_target FROM services ORDER BY sort, name COLLATE NOCASE').all()
+    services: off.has('services') ? [] : db.prepare('SELECT id, name, url, icon, status, latency, embed, paused, maintenance, check_type, check_target FROM services ORDER BY sort, name COLLATE NOCASE').all()
       .map(({ maintenance, check_type, check_target, ...s }) => ({ ...s, in_maintenance: inMaintenance({ maintenance }) || (!!check_type && check_type !== 'none' && !!serviceNodeWindow({ url: s.url, check_target })) })),
     alerts: db.prepare('SELECT * FROM alerts ORDER BY ts DESC LIMIT 8').all(),
-    warranty: db.prepare("SELECT id, name, warranty_until FROM inventory WHERE warranty_until IS NOT NULL AND warranty_until != '' AND warranty_until <= ? ORDER BY warranty_until LIMIT 8").all(soon),
-    network: db.prepare(`SELECT id, hostname, ip, kind, status, latency, last_change FROM net_devices
+    warranty: off.has('inventory') ? [] : db.prepare("SELECT id, name, warranty_until FROM inventory WHERE warranty_until IS NOT NULL AND warranty_until != '' AND warranty_until <= ? ORDER BY warranty_until LIMIT 8").all(soon),
+    network: off.has('network') ? [] : db.prepare(`SELECT id, hostname, ip, kind, status, latency, last_change FROM net_devices
       WHERE monitor IN ('ping', 'snmp') ORDER BY CASE status WHEN 'down' THEN 0 WHEN 'warn' THEN 1 WHEN 'unknown' THEN 2 ELSE 3 END, hostname COLLATE NOCASE`).all(),
     counts: {
       docs: db.prepare('SELECT COUNT(*) AS n FROM docs').get().n,
