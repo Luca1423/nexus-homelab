@@ -585,7 +585,7 @@ const GROUPS = [
       { id: 'planner', module: 'planner', icon: CalendarCheck, color: '#0d9488', title: 'Planer & Kalender', text: 'Müllabfuhr, Feiertage, Zusammenfassung, Kalender-Abo', keywords: 'müll abfall tonne feiertage kalender ics abo aufgaben termine erinnerung zusammenfassung',
         sections: [['Ebenen', 'feiertage bundesland garantien reisen essensplan wartung'], ['Müllabfuhr', 'müll abfall tonne straße ort mymuell'], ['Zusammenfassung', 'morgens täglich uhrzeit'], ['Kalender-Abo', 'ics icsx handy kalender']] },
       { id: 'alerts', icon: Bell, color: '#f59e0b', title: 'Meldungen', text: 'Wann und wohin gemeldet wird', keywords: 'warnung alarm speicher garantie zertifikat',
-        sections: [['Kanäle', 'dashboard e-mail push'], ['Homelab', 'dienste vms container netzwerk proxmox anmeldung ip'], ['Medien', 'folgen serien spiele erscheinen'], ['Erinnerungen', 'finanzen reisen wöchentlich'], ['Schwellenwerte', 'speicher garantie zertifikat']] },
+        sections: [['Kanäle', 'dashboard e-mail push'], ['Homelab', 'dienste vms container netzwerk proxmox anmeldung ip port neustart snmp neue geräte'], ['Medien', 'folgen serien spiele erscheinen'], ['Erinnerungen', 'finanzen reisen wöchentlich'], ['Schwellenwerte', 'speicher garantie zertifikat netzwerk cpu ram temperatur']] },
       { id: 'email', icon: Mail, color: '#3b82f6', title: 'E-Mail (SMTP)', text: 'Versand von Meldungen per E-Mail', keywords: 'smtp mail server',
         sections: [['SMTP-Server', 'port benutzer passwort absender empfänger']] },
       { id: 'push', icon: BellRing, color: '#8b5cf6', title: 'Push (ntfy)', text: 'Meldungen sofort aufs Handy', keywords: 'ntfy handy app topic',
@@ -1412,7 +1412,7 @@ function Appearance() {
 
 // alerts that belong to a module
 const ALERT_TAB = {
-  serviceDown: 'services', guestDown: 'proxmox', deviceDown: 'network', proxmoxDown: 'proxmox',
+  serviceDown: 'services', guestDown: 'proxmox', deviceDown: 'network', deviceLimits: 'network', deviceEvents: 'network', newDevices: 'network', proxmoxDown: 'proxmox',
   newEpisodes: 'media', gameReleases: 'games', financeReminder: 'finance', travelReminders: 'travel',
 };
 
@@ -1840,11 +1840,14 @@ export default function Settings() {
                 value={s.alerts.ntfy} onChange={a('ntfy')} />
             </div>
           </SetCard>
-          <SetCard title="Homelab" status={on(['serviceDown', 'guestDown', 'deviceDown', 'proxmoxDown', 'loginAlerts', 'ipChange'])} description="Wenn im Homelab etwas ausfällt oder sich ändert.">
+          <SetCard title="Homelab" status={on(['serviceDown', 'guestDown', 'deviceDown', 'deviceLimits', 'deviceEvents', 'newDevices', 'proxmoxDown', 'loginAlerts', 'ipChange'])} description="Wenn im Homelab etwas ausfällt oder sich ändert.">
             <div className="set-rows">
               {alertOn('serviceDown') && <ToggleRow title="Dienste" description="Dienst nicht erreichbar / wieder erreichbar" value={s.alerts.serviceDown} onChange={a('serviceDown')} />}
               {alertOn('guestDown') && <ToggleRow title="VMs und Container" description="Unerwartet gestoppt" value={s.alerts.guestDown} onChange={a('guestDown')} />}
               {alertOn('deviceDown') && <ToggleRow title="Netzwerkgeräte" description="Nicht erreichbar / wieder erreichbar" value={s.alerts.deviceDown} onChange={a('deviceDown')} />}
+              {alertOn('deviceLimits') && <ToggleRow title="Auslastung und Temperatur" description="Ein Netzwerkgerät liegt 5 Minuten über einem Schwellenwert" value={s.alerts.deviceLimits ?? true} onChange={a('deviceLimits')} />}
+              {alertOn('deviceEvents') && <ToggleRow title="Ports, Neustarts und SNMP" description="Ein überwachter Port fällt auf, ein Gerät startet neu oder SNMP antwortet nicht mehr" value={s.alerts.deviceEvents ?? true} onChange={a('deviceEvents')} />}
+              {alertOn('newDevices') && <ToggleRow title="Neue Geräte im Netz" description="Ein unbekanntes Gerät meldet sich beim Router. Handys wechseln ihre Adresse und können mehrfach auftauchen" value={s.alerts.newDevices ?? false} onChange={a('newDevices')} />}
               {alertOn('proxmoxDown') && <ToggleRow title="Proxmox" description="Proxmox nicht erreichbar" value={s.alerts.proxmoxDown} onChange={a('proxmoxDown')} />}
               <ToggleRow title="Anmeldungen" description="Anmeldung gesperrt / Anmeldung von neuer IP-Adresse" value={s.alerts.loginAlerts} onChange={a('loginAlerts')} />
               <ToggleRow title="Öffentliche IP" description="Öffentliche IP-Adresse hat sich geändert" value={s.alerts.ipChange} onChange={a('ipChange')} />
@@ -1888,6 +1891,13 @@ export default function Settings() {
           <SetCard title="Schwellenwerte" description="Ab wann das Dashboard warnt.">
             <div className="set-rows">
               <NumberRow title="Speicher-Warnung" description="Ab dieser Belegung eines Speichers" unit="%" min={1} max={100} value={s.alerts.diskThreshold} onChange={a('diskThreshold')} />
+              {alertOn('deviceLimits') && (s.alerts.deviceLimits ?? true) && (
+                <>
+                  <NumberRow title="Netzwerkgeräte: CPU" description="0 = aus, pro Gerät änderbar" unit="%" min={0} max={100} value={s.alerts.netCpu ?? 90} onChange={a('netCpu')} />
+                  <NumberRow title="Netzwerkgeräte: RAM" description="0 = aus, pro Gerät änderbar" unit="%" min={0} max={100} value={s.alerts.netMem ?? 90} onChange={a('netMem')} />
+                  <NumberRow title="Netzwerkgeräte: Temperatur" description="Wärmster Sensor, 0 = aus, pro Gerät änderbar" unit="°C" min={0} max={120} value={s.alerts.netTemp ?? 80} onChange={a('netTemp')} />
+                </>
+              )}
               <NumberRow title="Garantie-Warnung" description="So viele Tage vor Ablauf" unit="Tage" min={0} value={s.alerts.warrantyDays} onChange={a('warrantyDays')} />
               <NumberRow title="Zertifikats-Warnung" description="So viele Tage vor Ablauf, 0 = aus" unit="Tage" min={0} value={s.alerts.certDays} onChange={a('certDays')} />
             </div>

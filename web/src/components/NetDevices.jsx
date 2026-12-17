@@ -1,21 +1,22 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
 import {
-  Activity, Box, Cable, CircleHelp, Container, Cpu, HardDrive, MapPin, Monitor, Network as NetworkIcon, Plus, Printer,
-  Router, Search, Server, ShieldCheck, Trash2, Wifi, X,
+  Activity, Box, CircleHelp, Container, Cpu, HardDrive, KeyRound, Monitor, Network as NetworkIcon, Pencil, Plus, Printer,
+  Router, Search, Server, ShieldCheck, Wifi, Wrench, X,
 } from 'lucide-react';
 import { api } from '../api.js';
 import { ipInCidr, ipToNumber, relative } from '../format.js';
-import { Field, Modal, toast } from './ui.jsx';
+import { toast } from './ui.jsx';
 
-const KIND_ICONS = {
+export const KIND_ICONS = {
   Server, VM: Box, LXC: Container, Router, Switch: NetworkIcon, 'Access Point': Wifi, Firewall: ShieldCheck,
   NAS: HardDrive, Drucker: Printer, IoT: Cpu, Client: Monitor,
 };
 
-const monitored = (d) => d.monitor === 'ping' || d.monitor === 'snmp';
-// online, offline, checking or not monitored – what the cards and filters group by
-const stateOf = (d) => (!monitored(d) ? 'none' : d.status === 'up' || d.status === 'warn' ? 'up' : d.status === 'down' ? 'down' : 'unknown');
-const ms = (v) => (v === null || v === undefined ? '–' : `${v < 10 ? v.toLocaleString('de-DE', { maximumFractionDigits: 1 }) : Math.round(v)} ms`);
+export const monitored = (d) => d.monitor === 'ping' || d.monitor === 'snmp';
+// online, offline, checking or not monitored – what the list and filters group by
+export const stateOf = (d) => (!monitored(d) ? 'none' : d.status === 'up' || d.status === 'warn' ? 'up' : d.status === 'down' ? 'down' : 'unknown');
+export const ms = (v) => (v === null || v === undefined ? '–' : `${v < 10 ? v.toLocaleString('de-DE', { maximumFractionDigits: 1 }) : Math.round(v)} ms`);
 
 // ---------- Ping tool ----------
 
@@ -120,78 +121,61 @@ export function PingTool({ devices, onAdd, compact }) {
   );
 }
 
-// ---------- Device cards ----------
+// ---------- Device list ----------
 
-function DeviceCard({ device: d, subnet, switchLabel, onEdit, onDetails }) {
-  const [ping, setPing] = useState(null);
-  const [pinging, setPinging] = useState(false);
+export const percent = (v) => (v === null || v === undefined ? '–' : `${Math.round(v)} %`);
+export const availability = (v) => (v === null || v === undefined ? '–' : `${v.toLocaleString('de-DE', { maximumFractionDigits: v === 100 ? 0 : v > 99 ? 2 : 1 })} %`);
+
+export function UptimeBars({ buckets }) {
+  return (
+    <span className="uptime-strip" aria-hidden="true">
+      {(buckets || Array.from({ length: 24 }, () => ({ n: 0, ok: 0 }))).map((b, i) => (
+        <span key={i} className={!b.n ? '' : b.ok === b.n ? 'ok' : b.ok === 0 ? 'bad' : 'mixed'}
+          title={`vor ${23 - i} Std: ${b.n ? `${b.ok} von ${b.n} Prüfungen erreichbar` : 'keine Daten'}`} />
+      ))}
+    </span>
+  );
+}
+
+export function statusText(d) {
+  const state = stateOf(d);
+  if (state === 'none') return 'nicht überwacht';
+  if (d.in_maintenance) return 'Wartung';
+  if (state === 'down') return 'offline';
+  if (state === 'unknown') return 'wird geprüft';
+  return d.status === 'warn' ? 'SNMP gestört' : 'online';
+}
+export const dotOf = (d) => (d.in_maintenance ? 'paused' : d.status === 'warn' ? 'warn' : { up: 'up', down: 'down' }[stateOf(d)] || '');
+
+const over = (value, limit) => (limit && value !== null && value !== undefined && value >= limit ? 'warn-text' : '');
+
+function DeviceRow({ d, switchLabel, limits, onEdit }) {
   const Icon = KIND_ICONS[d.kind] || CircleHelp;
   const state = stateOf(d);
-  const target = (d.ip || d.hostname || '').trim();
-  const ports = (d.ports || '').split(',').map((p) => p.trim()).filter(Boolean);
-  const vlan = d.vlan ?? subnet?.vlan;
-
-  const runPing = async (e) => {
-    e.stopPropagation();
-    setPinging(true);
-    try {
-      setPing(await api.post('/api/ping', { host: target, count: 3 }));
-    } catch (err) {
-      toast(err.message, true);
-    } finally {
-      setPinging(false);
-    }
-  };
-
-  const statusText = {
-    up: d.status === 'warn' ? `${ms(d.latency)} · SNMP fehlt` : ms(d.latency),
-    down: 'offline',
-    unknown: 'wird geprüft',
-    none: 'nicht überwacht',
-  }[state];
-
+  const live = d.live;
+  const limit = (k, key) => Number(d.limits?.[k] ?? limits[key]) || 0;
   return (
-    <div className={`card dev-card ${state}`} onClick={onEdit} role="button" tabIndex={0}
-      onKeyDown={(e) => e.key === 'Enter' && e.target === e.currentTarget && onEdit()}>
-      <div className="dev-top">
-        <div className="dev-icon"><Icon size={19} /></div>
-        <div className="dev-title">
+    <div className={`nl-row ${state}`}>
+      <Link to={`/network/${d.id}`} className="nl-name">
+        <Icon size={18} className="nl-icon" />
+        <span>
           <strong>{d.hostname}</strong>
-          <span>{d.kind || 'Gerät'}{vlan != null && vlan !== '' ? ` · VLAN ${vlan}` : ''}</span>
-        </div>
-        <span className={`dev-status ${state}`} title={d.last_error || undefined}>
-          <span className={`dot ${state === 'up' ? (d.status === 'warn' ? 'warn' : 'up') : state === 'down' ? 'down' : ''}`} />
-          {statusText}
+          <small>{[d.kind || 'Gerät', d.vlan != null && `VLAN ${d.vlan}`, switchLabel || d.location].filter(Boolean).join(' · ')}</small>
         </span>
-      </div>
-
-      <div className="dev-addr">
-        <span className="mono">{d.ip || <span className="faint">DHCP</span>}</span>
-        {d.mac && <span className="mono faint">{d.mac}</span>}
-      </div>
-
-      {(switchLabel || d.location || ports.length > 0) && (
-        <div className="dev-meta">
-          {switchLabel && <span><Cable size={13} />{switchLabel}</span>}
-          {d.location && <span><MapPin size={13} />{d.location}</span>}
-          {ports.map((p) => <span key={p} className="dev-port mono">{p}</span>)}
-        </div>
-      )}
-
-      <div className="dev-foot" onClick={(e) => e.stopPropagation()}>
-        <button className="btn sm" onClick={runPing} disabled={pinging || !target}>
-          <Activity size={13} /> {pinging ? 'Pinge…' : 'Ping'}
-        </button>
-        {ping && (
-          <span className={`dev-ping ${ping.received ? 'ok' : 'bad'}`} title={`${ping.received}/${ping.sent} Antworten · ${relative(ping.ts)}`}>
-            {ping.received ? `${ms(ping.avg)}${ping.loss ? ` · ${ping.loss} % Verlust` : ''}` : 'keine Antwort'}
-          </span>
-        )}
-        <div className="spacer" />
-        {monitored(d) && (
-          <button className="btn sm ghost" onClick={onDetails}>{d.monitor === 'snmp' ? 'Ports & Details' : 'Details'}</button>
-        )}
-      </div>
+      </Link>
+      <span className="nl-ip mono">{d.ip || 'DHCP'}</span>
+      <span className="nl-status" title={d.last_error || undefined}>
+        {d.in_maintenance ? <Wrench size={13} /> : <span className={`dot ${dotOf(d)}`} />}
+        <span className={`nl-state ${state === 'down' ? 'err-text' : state === 'none' ? 'faint' : ''}`}>
+          {statusText(d)}{state === 'down' && d.last_change ? ` ${relative(d.last_change).replace('vor', 'seit')}` : ''}
+        </span>
+        {state === 'up' && <span className="faint nl-ms">{ms(d.latency)}</span>}
+      </span>
+      <span className="nl-up">{monitored(d) && <><UptimeBars buckets={d.buckets} /><span className="nl-num">{availability(d.uptime)}</span></>}</span>
+      <span className={`nl-num nl-v ${over(live?.cpu, limit('cpu', 'netCpu'))}`} data-l="CPU">{live ? percent(live.cpu) : ''}</span>
+      <span className={`nl-num nl-v ${over(live?.mem, limit('mem', 'netMem'))}`} data-l="RAM">{live ? percent(live.mem) : ''}</span>
+      <span className={`nl-num nl-v ${over(live?.temp, limit('temp', 'netTemp'))}`} data-l="Temp.">{live ? (live.temp === null ? '–' : `${Math.round(live.temp)} °C`) : ''}</span>
+      <button className="btn sm icon ghost nl-edit" onClick={onEdit} title="Bearbeiten" aria-label={`${d.hostname} bearbeiten`}><Pencil size={14} /></button>
     </div>
   );
 }
@@ -199,14 +183,11 @@ function DeviceCard({ device: d, subnet, switchLabel, onEdit, onDetails }) {
 const FILTERS = [['all', 'Alle'], ['up', 'Online'], ['down', 'Offline'], ['none', 'Nicht überwacht']];
 const SORTS = { ip: 'IP-Adresse', name: 'Name', status: 'Status' };
 
-export default function NetDevices({ devices, subnets, fields, switchLabel, onChanged, onDetails, prefill, initialQuery }) {
+export default function NetDevices({ devices, subnets, switchLabel, limits, onEdit, onProfiles, initialQuery }) {
   const [query, setQuery] = useState(initialQuery || '');
   const [filter, setFilter] = useState('all');
   const [kind, setKind] = useState('');
   const [sort, setSort] = useState('ip');
-  const [editing, setEditing] = useState(null);
-  const [error, setError] = useState('');
-  const [saving, setSaving] = useState(false);
 
   const subnetOf = (ip) => subnets.find((s) => ipInCidr(ip, s.cidr));
   const counts = useMemo(() => {
@@ -243,60 +224,21 @@ export default function NetDevices({ devices, subnets, fields, switchLabel, onCh
   }, [devices, subnets, query, filter, kind, sort]);
   const shown = groups.reduce((n, g) => n + g.items.length, 0);
 
-  const open = (values) => {
-    const blank = {};
-    for (const f of fields(values || {})) blank[f.key] = f.default ?? (f.type === 'checkbox' ? false : '');
-    setError('');
-    setEditing({ ...blank, ...values });
-  };
-
-  const save = async (e) => {
-    e?.preventDefault();
-    setSaving(true);
-    setError('');
-    try {
-      const body = {};
-      for (const f of fields(editing)) body[f.key] = editing[f.key];
-      if (editing.id) await api.put(`/api/net-devices/${editing.id}`, body);
-      else await api.post('/api/net-devices', body);
-      setEditing(null);
-      await onChanged();
-      toast('Gespeichert');
-    } catch (err) {
-      setError(err.message);
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const remove = async () => {
-    if (!window.confirm(`"${editing.hostname}" wirklich löschen?`)) return;
-    await api.del(`/api/net-devices/${editing.id}`);
-    setEditing(null);
-    onChanged();
-  };
-
-  useEffect(() => { if (prefill) open(prefill); }, [prefill]); // eslint-disable-line react-hooks/exhaustive-deps
-
   const fromPing = (r) => {
     const isIp = /^[\d.]+$|:/.test(r.host);
-    open({ ip: r.ip, hostname: isIp ? '' : r.host, monitor: 'ping' });
+    onEdit({ ip: r.ip, hostname: isIp ? '' : r.host, monitor: 'ping' });
   };
 
   return (
     <div className="stack" style={{ gap: 16 }}>
-      <PingTool devices={devices} onAdd={fromPing} />
-
-      <div className="net-filters">
-        {FILTERS.map(([key, label]) => (
-          <button key={key} className={`net-filter ${key} ${filter === key ? 'on' : ''}`} onClick={() => setFilter(key)}>
-            <span>{label}</span>
-            <strong>{counts[key]}</strong>
-          </button>
-        ))}
-      </div>
-
       <div className="net-toolbar">
+        <div className="seg" role="group" aria-label="Status">
+          {FILTERS.map(([key, label]) => (
+            <button key={key} className={filter === key ? 'on' : ''} onClick={() => setFilter(key)}>
+              {label} <span className={`seg-count ${key === 'down' && counts.down ? 'err-text' : ''}`}>{counts[key]}</span>
+            </button>
+          ))}
+        </div>
         <div className="search">
           <Search size={15} />
           <input placeholder="Hostname, IP, MAC, Dienst…" value={query} onChange={(e) => setQuery(e.target.value)} />
@@ -308,53 +250,37 @@ export default function NetDevices({ devices, subnets, fields, switchLabel, onCh
         <select value={sort} onChange={(e) => setSort(e.target.value)} aria-label="Sortierung">
           {Object.entries(SORTS).map(([k, l]) => <option key={k} value={k}>Sortiert nach {l}</option>)}
         </select>
-        <button className="btn primary" onClick={() => open()}><Plus size={16} /> Gerät</button>
+        <button className="btn" onClick={onProfiles}><KeyRound size={15} /> SNMP-Zugänge</button>
+        <button className="btn primary" onClick={() => onEdit({})}><Plus size={16} /> Gerät</button>
       </div>
 
       {shown === 0 ? (
         <div className="card empty">
           {devices.length ? 'Keine Geräte für diesen Filter.' : 'Noch keine Geräte erfasst. Lege eines an oder nutze den Netzwerkscan.'}
         </div>
-      ) : groups.map((g) => (
-        <section key={g.subnet?.id ?? 'other'} className="net-group">
-          <div className="net-group-head">
-            <h2>{g.subnet ? g.subnet.name : 'Sonstige'}</h2>
-            {g.subnet && <span className="mono faint">{g.subnet.cidr}</span>}
-            {g.subnet?.vlan != null && g.subnet.vlan !== '' && <span className="badge accent">VLAN {g.subnet.vlan}</span>}
-            <span className="badge">{g.items.length}</span>
+      ) : (
+        <div className="card nl">
+          <div className="nl-row nl-head" aria-hidden="true">
+            <span>Gerät</span><span>IP-Adresse</span><span>Status</span><span>24 Stunden</span>
+            <span className="nl-num">CPU</span><span className="nl-num">RAM</span><span className="nl-num">Temp.</span><span />
           </div>
-          <div className="dev-grid">
-            {g.items.map((d) => (
-              <DeviceCard key={d.id} device={d} subnet={g.subnet} switchLabel={switchLabel(d)}
-                onEdit={() => open(d)} onDetails={() => onDetails(d)} />
-            ))}
-          </div>
-        </section>
-      ))}
-
-      {editing && (
-        <Modal wide title={editing.id ? 'Gerät bearbeiten' : 'Gerät hinzufügen'} onClose={() => setEditing(null)}
-          footer={(
-            <>
-              {editing.id && <button className="btn danger" onClick={remove}><Trash2 size={15} /> Löschen</button>}
-              <div className="spacer" />
-              <button className="btn" onClick={() => setEditing(null)}>Abbrechen</button>
-              <button className="btn primary" onClick={save} disabled={saving}>Speichern</button>
-            </>
-          )}>
-          <form className="form-grid" onSubmit={save}>
-            {fields(editing).map((f) => (
-              <Field key={f.key} field={f} value={editing[f.key]} onChange={(k, v) => setEditing((s) => {
-                const next = { ...s, [k]: v };
-                for (const r of f.resets || []) next[r] = '';
-                return next;
-              })} />
-            ))}
-            <button type="submit" hidden />
-          </form>
-          {error && <div className="error-box" style={{ marginTop: 14 }}>{error}</div>}
-        </Modal>
+          {groups.map((g) => (
+            <section key={g.subnet?.id ?? 'other'}>
+              {(groups.length > 1 || g.subnet) && (
+                <h2 className="nl-group">
+                  {g.subnet ? g.subnet.name : 'Sonstige'}
+                  {g.subnet && <span className="mono faint">{g.subnet.cidr}</span>}
+                  {g.subnet?.vlan != null && g.subnet.vlan !== '' && <span className="faint">VLAN {g.subnet.vlan}</span>}
+                  <span className="faint">{g.items.length} {g.items.length === 1 ? 'Gerät' : 'Geräte'}</span>
+                </h2>
+              )}
+              {g.items.map((d) => <DeviceRow key={d.id} d={d} switchLabel={switchLabel(d)} limits={limits} onEdit={() => onEdit(d)} />)}
+            </section>
+          ))}
+        </div>
       )}
+
+      <PingTool devices={devices} onAdd={fromPing} />
     </div>
   );
 }

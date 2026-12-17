@@ -1,28 +1,27 @@
 import express from 'express';
 import { db } from '../db.js';
 import { HttpError, toDb } from '../util.js';
-import { checkService, hourlyBuckets, pingHost } from '../monitor.js';
-import { checkNetDevice, startScan, scanStatus } from '../netmon.js';
+import { checkService, hourlyBuckets } from '../monitor.js';
 import { maintenanceInfo, normalizeWindows, inMaintenance } from '../maintenance.js';
 import { serviceNodeWindow } from '../pvemaint.js';
 import { modulesOff } from '../modules.js';
 
 export const dataRouter = express.Router();
 
-function pick(body, fields) {
+export function pick(body, fields) {
   const out = {};
   for (const f of fields) if (body && f in body) out[f] = toDb(body[f]);
   return out;
 }
 
-function insert(table, values) {
+export function insert(table, values) {
   const keys = Object.keys(values);
   if (!keys.length) throw new HttpError(400, 'Keine Daten');
   const info = db.prepare(`INSERT INTO ${table} (${keys.join(', ')}) VALUES (${keys.map((k) => '@' + k).join(', ')})`).run(values);
   return db.prepare(`SELECT * FROM ${table} WHERE id = ?`).get(info.lastInsertRowid);
 }
 
-function update(table, id, values) {
+export function update(table, id, values) {
   const keys = Object.keys(values);
   if (keys.length) {
     const info = db.prepare(`UPDATE ${table} SET ${keys.map((k) => `${k} = @${k}`).join(', ')} WHERE id = @id`).run({ ...values, id });
@@ -144,7 +143,7 @@ function portBusy(device, port, ignoreNetDevice) {
   return other ? `ist schon "${other.hostname}" zugeordnet` : null;
 }
 
-function validateSwitchPort(v, id) {
+export function validateSwitchPort(v, id) {
   if (!('switch_device' in v) && !('switch_port' in v)) return;
   const current = id ? db.prepare('SELECT switch_device, switch_port FROM net_devices WHERE id = ?').get(id) || {} : {};
   const device = 'switch_device' in v ? v.switch_device : current.switch_device;
@@ -163,64 +162,6 @@ function validateSwitchPort(v, id) {
   v.switch_device = dev.id;
   v.switch_port = port;
 }
-
-const MONITORS = ['none', 'ping', 'snmp'];
-
-function validateNetDevice(v, id) {
-  validateSwitchPort(v, id);
-  if ('monitor' in v) {
-    if (v.monitor !== null && !MONITORS.includes(v.monitor)) throw new HttpError(400, 'Ungültige Überwachungsart');
-    const current = id ? db.prepare('SELECT monitor, ip, snmp_community, snmp_version FROM net_devices WHERE id = ?').get(id) : null;
-    // a new way of monitoring starts from scratch
-    if (!current || current.monitor !== v.monitor || ('ip' in v && v.ip !== current.ip)) {
-      Object.assign(v, { status: 'unknown', latency: null, last_error: null, last_change: null });
-      if (v.monitor !== 'snmp') Object.assign(v, { snmp_info: null, snmp_ports: null });
-    }
-  }
-  if ('snmp_version' in v && v.snmp_version !== null && !['1', '2c'].includes(String(v.snmp_version))) throw new HttpError(400, 'Ungültige SNMP-Version');
-}
-
-crud('/net-devices', 'net_devices', [
-  'hostname', 'ip', 'mac', 'vlan', 'kind', 'ports', 'location', 'notes', 'inventory_id', 'switch_device', 'switch_port',
-  'monitor', 'snmp_community', 'snmp_version', 'notify',
-], {
-  orderBy: 'hostname COLLATE NOCASE',
-  required: ['hostname'],
-  validate: validateNetDevice,
-  // check right away so the status shows up without waiting for the next poll
-  afterSave: (row) => { if (row.monitor === 'ping' || row.monitor === 'snmp') checkNetDevice(row).catch(() => {}); },
-});
-
-dataRouter.post('/net-devices/:id/check', async (req, res, next) => {
-  try {
-    const d = db.prepare('SELECT * FROM net_devices WHERE id = ?').get(Number(req.params.id));
-    if (!d) throw new HttpError(404, 'Gerät nicht gefunden');
-    if (!d.monitor || d.monitor === 'none') throw new HttpError(400, 'Für dieses Gerät ist keine Überwachung eingerichtet');
-    await checkNetDevice(d);
-    res.json(db.prepare('SELECT * FROM net_devices WHERE id = ?').get(d.id));
-  } catch (e) {
-    next(e);
-  }
-});
-
-// ---------- Ping tool ----------
-
-dataRouter.post('/ping', async (req, res, next) => {
-  try {
-    res.json(await pingHost(req.body?.host, req.body?.count));
-  } catch (e) {
-    next(e);
-  }
-});
-
-// ---------- Network scan ----------
-
-dataRouter.post('/scan', (req, res) => {
-  const b = req.body || {};
-  res.json(startScan({ cidr: b.cidr, community: b.community || 'public', version: b.version === '1' ? '1' : '2c', useSnmp: b.snmp !== false }));
-});
-
-dataRouter.get('/scan', (req, res) => res.json(scanStatus()));
 
 // ---------- Services ----------
 

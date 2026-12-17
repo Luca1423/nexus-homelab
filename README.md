@@ -1,6 +1,6 @@
 # Nexus
 
-Dokumentation, Monitoring und Verwaltung für Homelab und mehr: Proxmox-Monitoring mit VM-Steuerung, Dienste mit Uptime-Checks und Einbettung, visueller Serverschrank, Dokumentation mit PDF-Export, Netzwerk/IP-Doku, Inventar, Dateiablage und E-Mail-Benachrichtigungen.
+Dokumentation, Monitoring und Verwaltung für Homelab und mehr: Proxmox-Monitoring mit VM-Steuerung, Dienste mit Uptime-Checks und Einbettung, visueller Serverschrank, Dokumentation mit PDF-Export, Netzwerk/IP-Doku mit Überwachung per Ping und SNMP, Inventar, Dateiablage und E-Mail-Benachrichtigungen.
 
 ![Dashboard mit Terminen, Wetter, Essensplan, Finanzen und Homelab-Status](docs/screenshots/dashboard.webp)
 

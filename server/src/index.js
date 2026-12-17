@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { authRouter, requireAuth } from './auth.js';
 import { dataRouter } from './routes/data.js';
+import { networkRouter } from './routes/network.js';
 import { widgetsRouter } from './routes/widgets.js';
 import { filesRouter } from './routes/files.js';
 import { systemRouter } from './routes/system.js';
@@ -47,7 +48,7 @@ app.use((req, res, next) => {
 app.use('/api/auth', express.json({ limit: '100kb' }), authRouter);
 // calendar subscription for phones; the secret token in the address replaces the login
 app.use(icsRouter);
-app.use('/api', requireAuth, express.json({ limit: '25mb' }), modulesRouter, updatesRouter, dataRouter, widgetsRouter, filesRouter, systemRouter, mediaRouter, gamesRouter, financeRouter, travelRouter, spotifyRouter, journalRouter, plannerRouter, foodRouter, wishlistRouter, lettersRouter, todayRouter, drawingsRouter);
+app.use('/api', requireAuth, express.json({ limit: '25mb' }), modulesRouter, updatesRouter, dataRouter, networkRouter, widgetsRouter, filesRouter, systemRouter, mediaRouter, gamesRouter, financeRouter, travelRouter, spotifyRouter, journalRouter, plannerRouter, foodRouter, wishlistRouter, lettersRouter, todayRouter, drawingsRouter);
 app.use('/api', (req, res) => res.status(404).json({ error: 'Nicht gefunden' }));
 
 // the build writes .br and .gz copies of the text assets; hand those out when the browser accepts them

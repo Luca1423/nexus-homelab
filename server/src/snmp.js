@@ -1,0 +1,333 @@
+import snmp from 'net-snmp';
+import { db } from './db.js';
+
+// Everything that speaks SNMP: sessions for v1, v2c and v3, and reading system data, ports, CPU, memory,
+// sensors and the neighbour table (ARP) of a device.
+
+const SYS = {
+  descr: '1.3.6.1.2.1.1.1.0',
+  objectId: '1.3.6.1.2.1.1.2.0',
+  uptime: '1.3.6.1.2.1.1.3.0',
+  contact: '1.3.6.1.2.1.1.4.0',
+  name: '1.3.6.1.2.1.1.5.0',
+  location: '1.3.6.1.2.1.1.6.0',
+};
+const IF_TABLE = '1.3.6.1.2.1.2.2';
+const IFX_TABLE = '1.3.6.1.2.1.31.1.1';
+// time since the last boot; sysUpTime only says how long the SNMP service has been running
+const HR_UPTIME = '1.3.6.1.2.1.25.1.1.0';
+const HR_PROCESSOR_LOAD = '1.3.6.1.2.1.25.3.3.1.2';
+const HR_STORAGE = '1.3.6.1.2.1.25.2.3';
+const HR_STORAGE_RAM = '1.3.6.1.2.1.25.2.1.2';
+// UCD-SNMP-MIB, which net-snmp on Linux answers (UniFi, OpenWrt, NAS); memory in kB, CPU as raw tick counters
+const UCD_MEM = {
+  total: '1.3.6.1.4.1.2021.4.5.0',
+  free: '1.3.6.1.4.1.2021.4.6.0',
+  buffer: '1.3.6.1.4.1.2021.4.14.0',
+  cached: '1.3.6.1.4.1.2021.4.15.0',
+  available: '1.3.6.1.4.1.2021.4.27.0',
+};
+const UCD_CPU = {
+  user: '1.3.6.1.4.1.2021.11.50.0',
+  nice: '1.3.6.1.4.1.2021.11.51.0',
+  system: '1.3.6.1.4.1.2021.11.52.0',
+  idle: '1.3.6.1.4.1.2021.11.53.0',
+  wait: '1.3.6.1.4.1.2021.11.54.0',
+};
+const LM_TEMP = '1.3.6.1.4.1.2021.13.16.2.1';
+const LM_FAN = '1.3.6.1.4.1.2021.13.16.3.1';
+const ENTITY_SENSOR = '1.3.6.1.2.1.99.1.1.1';
+const ENTITY_NAME = '1.3.6.1.2.1.47.1.1.1.1.7';
+const ENTITY_DESCR = '1.3.6.1.2.1.47.1.1.1.1.2';
+const ARP_MAC = '1.3.6.1.2.1.4.22.1.2';
+const ARP_TYPE = '1.3.6.1.2.1.4.22.1.4';
+const NEIGH_MAC = '1.3.6.1.2.1.4.35.1.4';
+
+export const AUTH_PROTOCOLS = ['sha', 'sha224', 'sha256', 'sha384', 'sha512', 'md5'];
+// no DES: the OpenSSL of current Node versions refuses it
+export const PRIV_PROTOCOLS = ['aes', 'aes256b', 'aes256r'];
+
+// ---------- Sessions ----------
+
+// access data of a device: its profile, or the community stored with the device
+export function accessOf(d) {
+  const p = d.snmp_profile ? db.prepare('SELECT * FROM snmp_profiles WHERE id = ?').get(d.snmp_profile) : null;
+  return p || { version: d.snmp_version === '1' ? '1' : '2c', community: d.snmp_community || 'public', port: 161 };
+}
+
+function v3User(a) {
+  const auth = a.auth_protocol && a.auth_key;
+  const priv = auth && a.priv_protocol && a.priv_key;
+  return {
+    name: a.username || '',
+    level: priv ? snmp.SecurityLevel.authPriv : auth ? snmp.SecurityLevel.authNoPriv : snmp.SecurityLevel.noAuthNoPriv,
+    ...(auth ? { authProtocol: snmp.AuthProtocols[a.auth_protocol], authKey: a.auth_key } : {}),
+    ...(priv ? { privProtocol: snmp.PrivProtocols[a.priv_protocol], privKey: a.priv_key } : {}),
+  };
+}
+
+export function openSession(host, access, { timeout = 2000, retries = 1 } = {}) {
+  const options = { port: access.port || 161, timeout, retries };
+  const s = access.version === '3'
+    ? snmp.createV3Session(host, v3User(access), { ...options, version: snmp.Version3 })
+    : snmp.createSession(host, access.community || 'public', { ...options, version: access.version === '1' ? snmp.Version1 : snmp.Version2c });
+  // net-snmp emits "error" for a reply it can't parse; without a listener that would end the whole process
+  // (one odd device during a network scan was enough). The request then simply times out.
+  s.on('error', () => {});
+  return s;
+}
+
+// what went wrong, in words that say what to check
+export function snmpError(e, access = {}) {
+  const t = String(e?.message || e || '');
+  if (/unknown user/i.test(t)) return 'Der Benutzername ist am Gerät nicht bekannt';
+  if (/wrong digest/i.test(t)) return 'Das Anmelde-Passwort oder sein Verfahren stimmt nicht, oder das Gerät verlangt Verschlüsselung';
+  if (/decrypt/i.test(t)) return 'Das Passwort oder das Verfahren der Verschlüsselung stimmt nicht';
+  if (/unsupported security/i.test(t)) return 'Das Gerät verlangt eine andere Sicherheitsstufe, z. B. mit Verschlüsselung';
+  if (/time window/i.test(t)) return 'Das Gerät lehnt den Zeitstempel ab. Meist hilft es, den SNMP-Dienst am Gerät neu zu starten';
+  if (/ENOTFOUND|EAI_AGAIN/.test(t)) return 'Der Hostname konnte nicht aufgelöst werden';
+  if (/ECONNREFUSED/.test(t)) return 'Das Gerät nimmt auf diesem Port kein SNMP an';
+  if (/timed? ?out/i.test(t)) {
+    return access.version === '3'
+      ? 'Keine Antwort. Ist SNMPv3 am Gerät eingeschaltet und stimmen beide Passwörter und Verfahren?'
+      : 'Keine Antwort. Ist SNMP am Gerät eingeschaltet und stimmt die Community?';
+  }
+  return t || 'Unbekannter Fehler';
+}
+
+// ---------- Values ----------
+
+const str = (v) => (Buffer.isBuffer(v) ? v.toString('utf8').replace(/\0+$/, '').trim() : v === undefined || v === null ? null : String(v));
+// Counter64 arrives as a big-endian Buffer
+const num = (v) => {
+  if (Buffer.isBuffer(v)) {
+    let n = 0n;
+    for (const b of v) n = (n << 8n) | BigInt(b);
+    return Number(n);
+  }
+  return typeof v === 'number' ? v : v === undefined || v === null ? null : Number(v);
+};
+const mac = (v) => (Buffer.isBuffer(v) && v.length === 6 ? [...v].map((b) => b.toString(16).padStart(2, '0')).join(':') : null);
+
+function get(s, oids) {
+  return new Promise((resolve, reject) => {
+    s.get(oids, (err, vbs) => {
+      if (err) return reject(err);
+      const out = {};
+      vbs.forEach((vb, i) => { out[oids[i]] = snmp.isVarbindError(vb) ? null : vb.value; });
+      resolve(out);
+    });
+  });
+}
+
+// named values that a device may not know; SNMPv1 fails the whole request for one unknown value, so ask one by one then
+async function getSome(s, names) {
+  const oids = Object.values(names);
+  let r = await get(s, oids).catch((e) => (e instanceof snmp.RequestFailedError ? null : {}));
+  if (!r) {
+    r = {};
+    for (const o of oids) Object.assign(r, await get(s, [o]).catch(() => ({})));
+  }
+  return Object.fromEntries(Object.entries(names).map(([k, o]) => [k, num(r[o])]));
+}
+
+function table(s, oid) {
+  return new Promise((resolve) => {
+    s.table(oid, 20, (err, rows) => resolve(err ? {} : rows));
+  });
+}
+
+// one column as Map of index -> value
+function column(s, oid) {
+  return new Promise((resolve) => {
+    const out = new Map();
+    s.subtree(oid, 20, (vbs) => {
+      for (const vb of vbs) if (!snmp.isVarbindError(vb)) out.set(vb.oid.slice(oid.length + 1), vb.value);
+    }, () => resolve(out));
+  });
+}
+
+export async function systemInfo(s) {
+  const r = await get(s, Object.values(SYS));
+  return {
+    name: str(r[SYS.name]),
+    descr: str(r[SYS.descr]),
+    objectId: r[SYS.objectId] ? String(r[SYS.objectId]) : null,
+    uptime: num(r[SYS.uptime]),
+    contact: str(r[SYS.contact]),
+    location: str(r[SYS.location]),
+  };
+}
+
+const STATUS = { 1: 'up', 2: 'down', 3: 'testing', 5: 'dormant', 6: 'notPresent', 7: 'lowerLayerDown' };
+
+// interface list with traffic rates computed against the previous poll
+async function interfaces(s, previous, now) {
+  const [base, ext] = await Promise.all([table(s, IF_TABLE), table(s, IFX_TABLE)]);
+  const prev = new Map((previous?.ports || []).map((p) => [p.index, p]));
+  const dt = previous?.ts ? (now - previous.ts) / 1000 : 0;
+  // a counter that went backwards was reset or ran over: no rate for this one poll
+  const rate = (cur, old) => (dt > 0 && cur !== null && old !== null && old !== undefined && cur >= old ? Math.round(((cur - old) * 8) / dt) : null);
+
+  return Object.entries(base).map(([idx, row]) => {
+    const x = ext[idx] || {};
+    const index = Number(idx);
+    const inOctets = num(x[6]) ?? num(row[10]);
+    const outOctets = num(x[10]) ?? num(row[16]);
+    const highSpeed = num(x[15]);
+    const p = prev.get(index);
+    return {
+      index,
+      name: str(x[1]) || str(row[2]) || `if${index}`,
+      descr: str(row[2]),
+      alias: str(x[18]) || null,
+      type: num(row[3]),
+      mac: mac(row[6]),
+      speed: highSpeed ? highSpeed * 1e6 : num(row[5]),
+      admin: STATUS[num(row[7])] || 'unknown',
+      oper: STATUS[num(row[8])] || 'unknown',
+      lastChange: num(row[9]),
+      inOctets,
+      outOctets,
+      inErrors: num(row[14]),
+      outErrors: num(row[20]),
+      inRate: rate(inOctets, p?.inOctets),
+      outRate: rate(outOctets, p?.outOctets),
+    };
+  }).sort((a, b) => a.index - b.index);
+}
+
+// busy share between two readings of the tick counters (32 bit, they run over after some months)
+function cpuFromTicks(now, before) {
+  if (!before) return null;
+  const d = (k) => ((now[k] ?? 0) - (before[k] ?? 0) + 2 ** 32) % 2 ** 32;
+  const idle = d('idle') + d('wait');
+  const total = idle + d('user') + d('nice') + d('system');
+  return total > 0 ? Math.round((1 - idle / total) * 100) : null;
+}
+
+// both counters below the last reading: they started over, so the device was rebooted
+const ticksRestarted = (now, before) => !!before && now.idle !== null && now.idle < before.idle && now.user < before.user;
+
+async function resources(s, previous) {
+  const [loads, storage, ucdMem, ticks] = await Promise.all([
+    column(s, HR_PROCESSOR_LOAD), table(s, HR_STORAGE), getSome(s, UCD_MEM), getSome(s, UCD_CPU),
+  ]);
+  const before = previous?.ticks;
+  const rebooted = ticksRestarted(ticks, before);
+  const values = [...loads.values()].map(num).filter((v) => v !== null);
+  const hasTicks = ticks.idle !== null;
+  const out = {
+    cpu: values.length ? Math.round(values.reduce((a, b) => a + b, 0) / values.length)
+      : hasTicks && !rebooted ? cpuFromTicks(ticks, before) : null,
+    memTotal: null,
+    memUsed: null,
+    ticks: hasTicks ? ticks : undefined,
+    ticksRestarted: hasTicks && before ? rebooted : null,
+  };
+  // UCD first: the RAM row of HOST-RESOURCES counts the file cache as used on Linux
+  const m = ucdMem;
+  if (m.total > 0 && m.free !== null) {
+    const free = m.available > 0 ? m.available : m.free + (m.buffer || 0) + (m.cached || 0);
+    out.memTotal = m.total * 1024;
+    out.memUsed = Math.max(0, m.total - free) * 1024;
+  } else {
+    const ram = Object.values(storage).find((r) => String(r[2]) === HR_STORAGE_RAM);
+    const unit = ram ? num(ram[4]) : 0;
+    if (ram && unit) {
+      out.memTotal = num(ram[5]) * unit;
+      out.memUsed = num(ram[6]) * unit;
+    }
+  }
+  return out;
+}
+
+// temperatures in °C and fans in rpm; unused sensors report 0 and are left out
+async function sensors(s) {
+  const [tNames, tValues, fNames, fValues, entity] = await Promise.all([
+    column(s, `${LM_TEMP}.2`), column(s, `${LM_TEMP}.3`), column(s, `${LM_FAN}.2`), column(s, `${LM_FAN}.3`), table(s, ENTITY_SENSOR.replace(/\.1$/, '')),
+  ]);
+  const temps = [...tValues].map(([i, v]) => ({ name: str(tNames.get(i)) || `Sensor ${i}`, value: num(v) / 1000 }));
+  const fans = [...fValues].map(([i, v]) => ({ name: str(fNames.get(i)) || `Lüfter ${i}`, value: num(v) }));
+  const rows = Object.entries(entity);
+  if (rows.length) {
+    const [names, descr] = await Promise.all([column(s, ENTITY_NAME), column(s, ENTITY_DESCR)]);
+    for (const [i, r] of rows) {
+      const type = num(r[1]);
+      if ((type !== 8 && type !== 10) || (num(r[5]) ?? 1) !== 1) continue;
+      const value = (num(r[4]) * 10 ** (((num(r[2]) ?? 9) - 9) * 3)) / 10 ** (num(r[3]) ?? 0);
+      (type === 8 ? temps : fans).push({ name: str(names.get(i)) || str(descr.get(i)) || `Sensor ${i}`, value });
+    }
+  }
+  return {
+    temps: temps.filter((t) => t.value > 0 && t.value < 150).map((t) => ({ ...t, value: Math.round(t.value * 10) / 10 })),
+    fans: fans.filter((f) => f.value > 0).map((f) => ({ ...f, value: Math.round(f.value) })),
+  };
+}
+
+// `previous` is { info, ports } of the last poll, for rates and to notice a restart
+export async function pollSnmp(host, access, previous = {}) {
+  const s = openSession(host, access);
+  const t0 = Date.now();
+  try {
+    const system = await systemInfo(s);
+    const latency = Date.now() - t0;
+    const now = Date.now();
+    const [ports, res, sens, hr] = await Promise.all([
+      interfaces(s, previous.ports, now),
+      resources(s, previous.info),
+      sensors(s),
+      getSome(s, { uptime: HR_UPTIME }),
+    ]);
+    const { ticksRestarted: byTicks, ...values } = res;
+    const info = { ...system, ...values, ...sens, sysUptime: system.uptime, hrUptime: hr.uptime };
+    if (hr.uptime !== null) info.uptime = hr.uptime;
+    // Prefer proof of a real boot: the SNMP service alone restarts often, e.g. when UniFi applies settings.
+    // Uptimes run over after 497 days, so a drop from near the top is none.
+    const dropped = (cur, old) => cur !== null && old !== null && old !== undefined && cur < old && old < 4.2e9;
+    const old = previous.info || {};
+    const rebooted = hr.uptime !== null && old.hrUptime != null ? dropped(hr.uptime, old.hrUptime)
+      : byTicks !== null ? byTicks
+        : dropped(system.uptime, old.sysUptime ?? old.uptime);
+    return { latency, system: info, ports: { ts: now, ports }, rebooted };
+  } finally {
+    s.close();
+  }
+}
+
+// name and description only, for the network scan; null when the device does not answer
+export async function probeSnmp(ip, access) {
+  const s = openSession(ip, access, { timeout: 1200, retries: 0 });
+  try {
+    return await systemInfo(s);
+  } catch {
+    return null;
+  } finally {
+    s.close();
+  }
+}
+
+// ---------- Neighbours (ARP) ----------
+
+// IPv4 neighbours the device has talked to: [{ ip, mac }]
+export async function readNeighbors(host, access) {
+  const s = openSession(host, access);
+  try {
+    const [macs, types] = await Promise.all([column(s, ARP_MAC), column(s, ARP_TYPE)]);
+    const out = [];
+    for (const [i, v] of macs) {
+      if (num(types.get(i)) === 2) continue; // 2 = invalid
+      out.push({ ip: i.split('.').slice(-4).join('.'), mac: mac(v) });
+    }
+    if (!macs.size) {
+      // newer table; the index is interface.type.length.address, type 1 = IPv4
+      for (const [i, v] of await column(s, NEIGH_MAC)) {
+        const p = i.split('.');
+        if (p[1] === '1' && p[2] === '4') out.push({ ip: p.slice(3).join('.'), mac: mac(v) });
+      }
+    }
+    return out.filter((n) => n.mac);
+  } finally {
+    s.close();
+  }
+}

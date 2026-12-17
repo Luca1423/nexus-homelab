@@ -2,6 +2,15 @@
 
 Nexus liest diese Datei für den Hinweis „Update verfügbar“. Neue Versionen kommen nach oben, jede Änderung ist ein Punkt.
 
+## 1.3.0 – 17.12.2026
+
+- Netzwerkgeräte lassen sich mit SNMPv3 überwachen. Zugangsdaten legst du einmal als SNMP-Zugang an und wählst sie bei den Geräten und im Scan aus. Ein Knopf testet die Verbindung.
+- CPU, RAM, Temperatur und Lüfter werden bei mehr Geräten erkannt, auch bei UniFi.
+- Eigene Seite für jedes Gerät mit Verlauf über 24 Stunden, 7, 30 und 90 Tage, Ports und letzten Meldungen. Die Geräteliste zeigt Verfügbarkeit und Auslastung in Zeilen.
+- Neue Meldungen: Auslastung und Temperatur über einem Schwellenwert, Neustarts, ausgefallenes SNMP und einzeln überwachte Ports. Wartungsfenster gibt es jetzt auch für Netzwerkgeräte.
+- Neu im Netz: Nexus liest beim Router per SNMP, welche Geräte da sind, und zeigt alle, die noch nicht erfasst sind.
+- Gespeicherte SNMP-Communitys und Passwörter werden nicht mehr an den Browser geschickt.
+
 ## 1.2.0 – 17.12.2026
 
 - Neue Installationen fragen nach dem Anlegen des Kontos, welche Module du nutzen möchtest, mit Schnellauswahl für Homelab oder Alltag. Was du nicht wählst, läuft auch nicht im Hintergrund.

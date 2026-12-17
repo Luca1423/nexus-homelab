@@ -213,6 +213,70 @@ db.exec(`CREATE TABLE IF NOT EXISTS net_traffic (
   out_rate INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_net_traffic ON net_traffic(device_id, port, ts);`);
+// SNMP access data that several devices share; devices without a profile use their own community
+db.exec(`CREATE TABLE IF NOT EXISTS snmp_profiles (
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL,
+  version TEXT NOT NULL DEFAULT '2c',
+  port INTEGER NOT NULL DEFAULT 161,
+  community TEXT,
+  username TEXT,
+  auth_protocol TEXT,
+  auth_key TEXT,
+  priv_protocol TEXT,
+  priv_key TEXT
+)`);
+addColumn('net_devices', 'snmp_profile', 'INTEGER REFERENCES snmp_profiles(id) ON DELETE SET NULL');
+// own thresholds as JSON { cpu, mem, temp }: missing = global value, 0 = off
+addColumn('net_devices', 'limits', 'TEXT');
+// names of the ports that are watched, as a JSON list
+addColumn('net_devices', 'port_watch', 'TEXT');
+// recurring maintenance windows as JSON, see maintenance.js
+addColumn('net_devices', 'maintenance', 'TEXT');
+// what the alert logic remembers between two checks, see netalerts.js
+addColumn('net_devices', 'alert_state', 'TEXT');
+// the entry an alert is about, e.g. "netdevice:3"
+addColumn('alerts', 'ref', 'TEXT');
+// one row per device check (kept 3 days) and the 15-minute averages of it (kept 90 days), see nethistory.js
+db.exec(`CREATE TABLE IF NOT EXISTS net_metrics (
+  device_id INTEGER NOT NULL REFERENCES net_devices(id) ON DELETE CASCADE,
+  ts INTEGER NOT NULL,
+  ok INTEGER NOT NULL,
+  latency REAL,
+  cpu REAL,
+  mem REAL,
+  temp REAL
+);
+CREATE INDEX IF NOT EXISTS idx_net_metrics ON net_metrics(device_id, ts);
+CREATE INDEX IF NOT EXISTS idx_net_metrics_ts ON net_metrics(ts);
+CREATE TABLE IF NOT EXISTS net_metrics_15 (
+  device_id INTEGER NOT NULL REFERENCES net_devices(id) ON DELETE CASCADE,
+  ts INTEGER NOT NULL,
+  n INTEGER NOT NULL,
+  ok INTEGER NOT NULL,
+  latency REAL,
+  cpu REAL,
+  mem REAL,
+  temp REAL,
+  PRIMARY KEY (device_id, ts)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS net_traffic_15 (
+  device_id INTEGER NOT NULL REFERENCES net_devices(id) ON DELETE CASCADE,
+  port INTEGER NOT NULL,
+  ts INTEGER NOT NULL,
+  in_rate INTEGER,
+  out_rate INTEGER,
+  PRIMARY KEY (device_id, port, ts)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS net_neighbors (
+  mac TEXT PRIMARY KEY,
+  ip TEXT,
+  name TEXT,
+  source INTEGER REFERENCES net_devices(id) ON DELETE SET NULL,
+  first_seen INTEGER NOT NULL,
+  last_seen INTEGER NOT NULL,
+  ignored INTEGER NOT NULL DEFAULT 0
+);`);
 if (!db.prepare('SELECT COUNT(*) AS n FROM inventory_boards').get().n) {
   const { lastInsertRowid } = db.prepare('INSERT INTO inventory_boards (name, icon, categories, fields, custom, sort) VALUES (?, ?, ?, ?, ?, 0)').run(
     'Hardware', 'server',
@@ -245,6 +309,13 @@ export const ALERT_DEFAULTS = {
   guestDown: true,
   proxmoxDown: true,
   deviceDown: true,
+  // thresholds of network devices (0 = off) and what else is reported about them
+  deviceLimits: true,
+  netCpu: 90,
+  netMem: 90,
+  netTemp: 80,
+  deviceEvents: true,
+  newDevices: false,
   diskThreshold: 90,
   warrantyDays: 30,
   certDays: 14,

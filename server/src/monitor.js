@@ -7,6 +7,7 @@ import { sendMail } from './mailer.js';
 import { sendNtfy } from './ntfy.js';
 import { isConfigured, overview } from './proxmox.js';
 import { startNetMonitor } from './netmon.js';
+import { netHousekeeping } from './nethistory.js';
 import { HttpError } from './util.js';
 import { inMaintenance } from './maintenance.js';
 import { nodeInMaintenance, serviceNodeWindow } from './pvemaint.js';
@@ -19,8 +20,9 @@ export function alertSettings() {
   return getSetting('alerts', ALERT_DEFAULTS);
 }
 
-export function alert(level, source, message) {
-  db.prepare('INSERT INTO alerts (ts, level, source, message) VALUES (?, ?, ?, ?)').run(Date.now(), level, source, message);
+// `ref` names the entry the alert is about, e.g. "netdevice:3", so its page can list it
+export function alert(level, source, message, ref = null) {
+  db.prepare('INSERT INTO alerts (ts, level, source, message, ref) VALUES (?, ?, ?, ?, ?)').run(Date.now(), level, source, message, ref);
   console.log(`[alert:${level}] ${source}: ${message}`);
   const settings = alertSettings();
   const prefix = level === 'ok' ? 'OK' : level === 'warning' ? 'Warnung' : 'Fehler';
@@ -130,7 +132,12 @@ function checkTcp(host, port) {
   });
 }
 
-export function checkPing(host, wait = 2) {
+export async function checkPing(host, wait = 2) {
+  return Math.round(await pingOnce(host, wait));
+}
+
+// response time in ms with decimals; in a home network most devices answer in less than one
+export function pingOnce(host, wait = 2) {
   return new Promise((resolve, reject) => {
     if (!/^[\w.\-:]+$/.test(host) || host.startsWith('-')) return reject(new Error('Ungültiger Host'));
     const proc = spawn('ping', ['-c', '1', '-W', String(wait), host]);
@@ -140,7 +147,7 @@ export function checkPing(host, wait = 2) {
     proc.on('close', (code) => {
       if (code !== 0) return reject(new Error('Keine Antwort auf Ping'));
       const m = out.match(/time[=<]([\d.]+)/);
-      resolve(m ? Math.round(Number(m[1])) : 0);
+      resolve(m ? Number(m[1]) : 0);
     });
   });
 }
@@ -441,7 +448,7 @@ let optimized = false;
 function housekeeping() {
   const now = Date.now();
   db.prepare('DELETE FROM service_checks WHERE ts < ?').run(now - 30 * 86400000);
-  db.prepare('DELETE FROM net_traffic WHERE ts < ?').run(now - 3 * 86400000);
+  netHousekeeping(now);
   db.prepare('DELETE FROM alerts WHERE ts < ?').run(now - 90 * 86400000);
   db.prepare('DELETE FROM sessions WHERE expires < ?').run(now);
   db.prepare('DELETE FROM login_attempts WHERE ts < ?').run(now - 90 * 86400000);

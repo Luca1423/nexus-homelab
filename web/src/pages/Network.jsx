@@ -3,97 +3,52 @@ import { useSearchParams } from 'react-router-dom';
 import CrudTable from '../components/CrudTable.jsx';
 import { api } from '../api.js';
 import { cidrSize, ipInCidr } from '../format.js';
-import { portList } from '../rackModels.js';
-import { usePoll } from '../components/ui.jsx';
-import { DeviceMonitorModal, NetworkScan } from '../components/NetMonitor.jsx';
+import { toast, usePoll } from '../components/ui.jsx';
+import { NetworkScan } from '../components/NetMonitor.jsx';
 import NetDevices from '../components/NetDevices.jsx';
+import NetDeviceEditor, { useSwitches } from '../components/NetDeviceEditor.jsx';
+import NetNeighbors from '../components/NetNeighbors.jsx';
+import { SnmpProfiles, loadProfiles } from '../components/SnmpProfiles.jsx';
 
-const KINDS = ['Server', 'VM', 'LXC', 'Router', 'Switch', 'Access Point', 'Firewall', 'NAS', 'Drucker', 'IoT', 'Client', 'Sonstiges'];
+const TABS = ['devices', 'new', 'subnets', 'scan'];
 
 export default function Network() {
   const [params, setParams] = useSearchParams();
-  const [tab, setTab] = useState(() => (['subnets', 'scan'].includes(params.get('tab')) ? params.get('tab') : 'devices'));
+  const tab = TABS.includes(params.get('tab')) ? params.get('tab') : 'devices';
+  const setTab = (t) => setParams(t === 'devices' ? {} : { tab: t }, { replace: true });
   // other pages (e.g. Proxmox) link here to document a device: ?new=1&ip=…&hostname=…
-  const [prefill] = useState(() => (params.get('new')
+  const [editing, setEditing] = useState(() => (params.get('new')
     ? { ip: params.get('ip') || '', hostname: params.get('hostname') || '', kind: params.get('kind') || '', mac: params.get('mac') || '', monitor: 'ping' }
     : null));
-  // the global search links here with ?q=hostname
   const [initialQuery] = useState(() => params.get('q') || '');
-  useEffect(() => { if (params.toString()) setParams({}, { replace: true }); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (params.get('new') || params.get('q')) setParams({}, { replace: true }); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const [devices, setDevices] = useState([]);
   const [subnets, setSubnets] = useState([]);
-  const [inventory, setInventory] = useState([]);
-  const [racks, setRacks] = useState([]);
-  const [monitorOf, setMonitorOf] = useState(null);
+  const [neighbors, setNeighbors] = useState(null);
+  const [limits, setLimits] = useState({});
+  const [profiles, setProfiles] = useState(null); // open dialog with the SNMP access profiles
+  const switches = useSwitches();
 
-  const loadRacks = () => api.get('/api/racks').then(setRacks).catch(() => {});
   const loadDevices = () => api.get('/api/net-devices').then(setDevices).catch(() => {});
+  const loadNeighbors = () => api.get('/api/net-neighbors').then(setNeighbors).catch(() => {});
   // keep the status fresh
   usePoll(() => { if (tab === 'devices') loadDevices(); }, 30000, [tab]);
+  usePoll(loadNeighbors, 60000, []);
 
   useEffect(() => {
-    loadRacks();
     api.get('/api/subnets').then(setSubnets).catch(() => {});
-    api.get('/api/inventory').then(setInventory).catch(() => {});
+    api.get('/api/settings').then((s) => setLimits(s.alerts || {})).catch(() => {});
   }, []);
 
-  // rack devices with ports, e.g. switches, that a network device can be plugged into
-  const switches = useMemo(() => racks.flatMap((r) => r.devices
-    .map((d) => ({ device: d, rack: r, ports: portList(d) }))
-    .filter((x) => x.ports.length)), [racks]);
-  const switchById = useMemo(() => new Map(switches.map((s) => [s.device.id, s])), [switches]);
-  const switchLabel = (r) => {
-    const s = switchById.get(r.switch_device);
-    if (!s) return null;
-    return `${s.device.name} · ${s.ports[r.switch_port]?.label ?? `Port ${r.switch_port + 1}`}`;
+  const changed = () => {
+    setEditing(null);
+    loadDevices();
+    loadNeighbors();
+    // the first check of a new device takes a moment
+    setTimeout(loadDevices, 2500);
   };
-  const freePorts = (deviceId, selfId) => {
-    const s = switchById.get(Number(deviceId));
-    if (!s) return [];
-    const used = new Set();
-    for (const c of s.rack.cables) {
-      if (c.a_device === s.device.id) used.add(c.a_port);
-      if (c.b_device === s.device.id) used.add(c.b_port);
-    }
-    for (const e of s.rack.endpoints || []) if (e.switch_device === s.device.id && e.id !== selfId) used.add(e.switch_port);
-    return s.ports.filter((p) => !used.has(p.index));
-  };
-
-  const deviceFields = (values) => [
-    { key: 'hostname', label: 'Hostname', required: true, placeholder: 'pve01' },
-    { key: 'ip', label: 'IP-Adresse', placeholder: '192.168.1.10' },
-    { key: 'mac', label: 'MAC-Adresse', placeholder: 'aa:bb:cc:dd:ee:ff' },
-    { key: 'vlan', label: 'VLAN', type: 'number', step: 1 },
-    { key: 'kind', label: 'Typ', datalist: KINDS },
-    { key: 'location', label: 'Standort', placeholder: 'Büro' },
-    {
-      key: 'switch_device', label: 'Angeschlossen an', type: 'select', resets: ['switch_port'],
-      options: [['', '– nicht zugeordnet –'], ...switches.map((s) => [s.device.id, `${s.device.name}${racks.length > 1 ? ` (${s.rack.name})` : ''}`])],
-      hint: switches.length ? undefined : 'Lege zuerst einen Switch im Serverschrank an',
-    },
-    ...(values.switch_device ? [{
-      key: 'switch_port', label: 'Port', type: 'select',
-      options: [['', '– Port wählen –'], ...freePorts(values.switch_device, values.id).map((p) => [p.index, p.label])],
-    }] : []),
-    { key: 'ports', label: 'Offene Ports / Dienste', placeholder: '22 SSH, 8006 Proxmox', full: true },
-    {
-      key: 'inventory_id', label: 'Inventar-Eintrag', type: 'select',
-      options: [['', '– keiner –'], ...inventory.map((i) => [i.id, i.name])],
-    },
-    {
-      key: 'monitor', label: 'Überwachung', type: 'select', default: 'none',
-      options: [['none', 'Keine'], ['ping', 'Ping'], ['snmp', 'SNMP (inkl. Ports)']],
-      hint: values.monitor && values.monitor !== 'none' && !values.ip ? 'Bitte eine IP-Adresse oder einen Hostnamen eintragen' : undefined,
-    },
-    ...(values.monitor === 'snmp' ? [
-      { key: 'snmp_community', label: 'SNMP-Community', placeholder: 'public' },
-      { key: 'snmp_version', label: 'SNMP-Version', type: 'select', options: [['2c', 'v2c'], ['1', 'v1']], default: '2c' },
-    ] : []),
-    ...(values.monitor === 'ping' || values.monitor === 'snmp'
-      ? [{ key: 'notify', label: 'Benachrichtigen, wenn das Gerät nicht erreichbar ist', type: 'checkbox', full: true, default: true }]
-      : []),
-    { key: 'notes', label: 'Notizen', type: 'textarea', full: true },
-  ];
+  const openProfiles = () => loadProfiles().then(setProfiles);
+  const unknown = neighbors?.items.filter((n) => !n.ignored).length || 0;
 
   const subnetStats = useMemo(() => Object.fromEntries(subnets.map((s) => [s.id, devices.filter((d) => ipInCidr(d.ip, s.cidr)).length])), [subnets, devices]);
 
@@ -127,18 +82,21 @@ export default function Network() {
       <div className="page-head">
         <div>
           <h1>Netzwerk</h1>
-          <div className="sub">IP-Adressen, Geräte, VLANs und Subnetze</div>
+          <div className="sub">Geräte, Überwachung, VLANs und Subnetze</div>
         </div>
         <div className="spacer" />
-        <div className="seg">
+        <div className="seg net-tabs">
           <button className={tab === 'devices' ? 'on' : ''} onClick={() => setTab('devices')}>Geräte</button>
+          <button className={tab === 'new' ? 'on' : ''} onClick={() => setTab('new')}>Neu im Netz{unknown > 0 && <span className="seg-count">{unknown}</span>}</button>
           <button className={tab === 'subnets' ? 'on' : ''} onClick={() => setTab('subnets')}>Subnetze & VLANs</button>
           <button className={tab === 'scan' ? 'on' : ''} onClick={() => setTab('scan')}>Netzwerkscan</button>
         </div>
       </div>
       {tab === 'devices' ? (
-        <NetDevices devices={devices} subnets={subnets} fields={deviceFields} switchLabel={switchLabel}
-          onChanged={() => Promise.all([loadDevices(), loadRacks()])} onDetails={setMonitorOf} prefill={prefill} initialQuery={initialQuery} />
+        <NetDevices devices={devices} subnets={subnets} switchLabel={switches.label} limits={limits}
+          onEdit={setEditing} onProfiles={openProfiles} initialQuery={initialQuery} />
+      ) : tab === 'new' ? (
+        <NetNeighbors data={neighbors} onData={setNeighbors} onAdd={setEditing} onImported={loadDevices} />
       ) : tab === 'scan' ? (
         <NetworkScan subnets={subnets} onImported={() => { loadDevices(); setTab('devices'); }} />
       ) : (
@@ -146,10 +104,11 @@ export default function Network() {
           columns={subnetColumns} fields={subnetFields} defaultSort={{ key: 'vlan', dir: 1 }}
           rows={subnets} onChange={setSubnets} emptyText="Noch keine Subnetze erfasst." />
       )}
-      {monitorOf && (
-        <DeviceMonitorModal device={monitorOf} onClose={() => setMonitorOf(null)}
-          onUpdate={(d) => setDevices((list) => list.map((x) => (x.id === d.id ? d : x)))} />
+      {editing && (
+        <NetDeviceEditor device={editing} onClose={() => setEditing(null)} onSaved={changed}
+          onDeleted={() => { toast('Gelöscht'); changed(); }} />
       )}
+      {profiles && <SnmpProfiles profiles={profiles} onChanged={openProfiles} onClose={() => setProfiles(null)} />}
     </>
   );
 }

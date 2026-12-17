@@ -1,0 +1,281 @@
+import express from 'express';
+import { db } from '../db.js';
+import { HttpError, ah, text } from '../util.js';
+import { pick, insert, update, validateSwitchPort } from './data.js';
+import { pingHost } from '../monitor.js';
+import { checkNetDevice, startScan, scanStatus } from '../netmon.js';
+import { accessOf, pollSnmp, snmpError, AUTH_PROTOCOLS, PRIV_PROTOCOLS } from '../snmp.js';
+import { RANGES, dayOverview, metricSeries, trafficSeries, uptimeOf } from '../nethistory.js';
+import { limitOf, parseJson } from '../netalerts.js';
+import { ignoreNeighbors, listNeighbors, neighborSources, neighborStatus, scanNeighbors } from '../netneigh.js';
+import { maintenanceInfo, normalizeWindows } from '../maintenance.js';
+
+export const networkRouter = express.Router();
+
+// ---------- Devices ----------
+
+const FIELDS = [
+  'hostname', 'ip', 'mac', 'vlan', 'kind', 'ports', 'location', 'notes', 'inventory_id', 'switch_device', 'switch_port',
+  'monitor', 'snmp_profile', 'snmp_community', 'snmp_version', 'notify', 'limits', 'maintenance',
+];
+const MONITORS = ['none', 'ping', 'snmp'];
+const LIMITS = { cpu: 100, mem: 100, temp: 120 };
+// what a check has found out; gone when the device is monitored differently from now on
+const FRESH = { status: 'unknown', latency: null, last_error: null, last_change: null, alert_state: null };
+const PHYSICAL = new Set([6, 62, 117, 71]);
+
+function validate(v, id) {
+  validateSwitchPort(v, id);
+  const current = id ? db.prepare('SELECT * FROM net_devices WHERE id = ?').get(id) : null;
+  if (id && !current) throw new HttpError(404, 'Gerät nicht gefunden');
+  if ((!id || 'hostname' in v) && !v.hostname) throw new HttpError(400, 'Bitte einen Hostnamen angeben');
+  if ('monitor' in v && v.monitor !== null && !MONITORS.includes(v.monitor)) throw new HttpError(400, 'Ungültige Überwachungsart');
+  if (v.snmp_version && !['1', '2c'].includes(String(v.snmp_version))) throw new HttpError(400, 'Ungültige SNMP-Version');
+  if (v.snmp_profile) {
+    v.snmp_profile = Number(v.snmp_profile);
+    if (!db.prepare('SELECT 1 FROM snmp_profiles WHERE id = ?').get(v.snmp_profile)) throw new HttpError(400, 'Diesen SNMP-Zugang gibt es nicht mehr');
+  }
+  // the stored community is never sent to the browser, so an empty field means "keep it"
+  if (current && 'snmp_community' in v && !v.snmp_community) delete v.snmp_community;
+  if ('maintenance' in v) v.maintenance = normalizeWindows(v.maintenance);
+  if ('limits' in v) {
+    const own = typeof v.limits === 'string' ? parseJson(v.limits, {}) : v.limits || {};
+    const out = {};
+    for (const [k, max] of Object.entries(LIMITS)) {
+      if (own[k] === null || own[k] === undefined || own[k] === '') continue;
+      const n = Number(own[k]);
+      if (!Number.isFinite(n) || n < 0 || n > max) throw new HttpError(400, `Grenzwerte müssen zwischen 0 und ${max} liegen`);
+      out[k] = Math.round(n);
+    }
+    v.limits = Object.keys(out).length ? JSON.stringify(out) : null;
+  }
+  const changed = (k) => k in v && String(v[k] ?? '') !== String(current?.[k] ?? '');
+  const target = changed('ip') || changed('monitor') || (!(v.ip ?? current?.ip) && changed('hostname'));
+  if (!current || target) Object.assign(v, FRESH, { snmp_info: null, snmp_ports: null });
+  else if (['snmp_profile', 'snmp_community', 'snmp_version'].some(changed)) Object.assign(v, FRESH);
+}
+
+function summary(d) {
+  const { snmp_community: community, snmp_ports: portsJson, snmp_info: infoJson, alert_state: state, ...rest } = d;
+  const info = parseJson(infoJson, null);
+  const ports = parseJson(portsJson, {}).ports || [];
+  const physical = ports.filter((p) => PHYSICAL.has(p.type));
+  return {
+    ...rest,
+    ...maintenanceInfo(d),
+    limits: parseJson(d.limits, {}),
+    port_watch: parseJson(d.port_watch, []),
+    has_community: !!community,
+    // values of a device that stopped answering SNMP would be out of date
+    live: info && d.monitor === 'snmp' && d.status === 'up' ? {
+      cpu: info.cpu ?? null,
+      mem: info.memTotal ? (info.memUsed / info.memTotal) * 100 : null,
+      temp: info.temps?.length ? Math.max(...info.temps.map((t) => t.value)) : null,
+      uptime: info.uptime ?? null,
+      portsUp: physical.filter((p) => p.oper === 'up').length,
+      ports: physical.length,
+    } : null,
+  };
+}
+
+networkRouter.get('/net-devices', (req, res) => {
+  const day = dayOverview();
+  res.json(db.prepare('SELECT * FROM net_devices ORDER BY hostname COLLATE NOCASE').all()
+    .map((d) => ({ ...summary(d), ...(d.monitor === 'ping' || d.monitor === 'snmp' ? day(d.id) : { buckets: null, uptime: null }) })));
+});
+
+function detail(id) {
+  const d = db.prepare('SELECT * FROM net_devices WHERE id = ?').get(Number(id));
+  if (!d) throw new HttpError(404, 'Gerät nicht gefunden');
+  const info = parseJson(d.snmp_info, null);
+  if (info) { delete info.ticks; delete info.sysUptime; delete info.hrUptime; }
+  const profile = d.snmp_profile ? db.prepare('SELECT name, version FROM snmp_profiles WHERE id = ?').get(d.snmp_profile) : null;
+  const own = `"${d.hostname}"`;
+  return {
+    ...summary(d),
+    info,
+    ports_list: (parseJson(d.snmp_ports, {}).ports || []).map((p) => ({ ...p, physical: PHYSICAL.has(p.type) })),
+    access: d.monitor === 'snmp' ? { name: profile?.name || null, version: profile?.version || d.snmp_version || '2c' } : null,
+    effective_limits: Object.fromEntries(Object.keys(LIMITS).map((k) => [k, limitOf(d, k)])),
+    // older alerts don't name their device yet, but start with it in quotes
+    alerts: db.prepare(`SELECT id, ts, level, message FROM alerts WHERE ref = @ref
+      OR (ref IS NULL AND source = 'Netzwerk' AND SUBSTR(message, 1, LENGTH(@own)) = @own) ORDER BY ts DESC LIMIT 20`)
+      .all({ ref: `netdevice:${d.id}`, own }),
+  };
+}
+
+networkRouter.get('/net-devices/:id', (req, res) => res.json(detail(req.params.id)));
+
+const checkSoon = (row) => { if (row.monitor === 'ping' || row.monitor === 'snmp') checkNetDevice(row).catch((e) => console.error('Netzwerk:', e.message)); };
+
+networkRouter.post('/net-devices', (req, res) => {
+  const v = pick(req.body, FIELDS);
+  validate(v, null);
+  const row = insert('net_devices', v);
+  checkSoon(row);
+  res.json(summary(row));
+});
+
+networkRouter.put('/net-devices/:id', (req, res) => {
+  const id = Number(req.params.id);
+  const v = pick(req.body, FIELDS);
+  validate(v, id);
+  const row = update('net_devices', id, v);
+  checkSoon(row);
+  res.json(summary(row));
+});
+
+networkRouter.delete('/net-devices/:id', (req, res) => {
+  db.prepare('DELETE FROM net_devices WHERE id = ?').run(Number(req.params.id));
+  res.json({ ok: true });
+});
+
+networkRouter.post('/net-devices/:id/check', ah(async (req, res) => {
+  const d = detail(req.params.id);
+  if (!d.monitor || d.monitor === 'none') throw new HttpError(400, 'Für dieses Gerät ist keine Überwachung eingerichtet');
+  await checkNetDevice(d);
+  res.json(detail(d.id));
+}));
+
+networkRouter.put('/net-devices/:id/port-watch', (req, res) => {
+  const d = detail(req.params.id);
+  const name = String(req.body?.port ?? '');
+  const on = !!req.body?.on;
+  if (on && !d.ports_list.some((p) => p.name === name)) throw new HttpError(400, 'Diesen Port gibt es am Gerät nicht');
+  const list = d.port_watch.filter((p) => p !== name);
+  if (on) list.push(name);
+  db.prepare('UPDATE net_devices SET port_watch = ? WHERE id = ?').run(list.length ? JSON.stringify(list) : null, d.id);
+  res.json({ port_watch: list });
+});
+
+networkRouter.get('/net-devices/:id/stats', (req, res) => {
+  const d = detail(req.params.id);
+  const range = RANGES[req.query.range] ? req.query.range : 'day';
+  res.json({ series: metricSeries(d.id, range), uptime: uptimeOf(d.id) });
+});
+
+networkRouter.get('/net-devices/:id/ports/:port/traffic', (req, res) => {
+  const range = RANGES[req.query.range] ? req.query.range : 'day';
+  res.json(trafficSeries(Number(req.params.id), Number(req.params.port), range));
+});
+
+// tries SNMP with the values of the form before they are saved
+networkRouter.post('/snmp-test', ah(async (req, res) => {
+  const b = req.body || {};
+  const host = String(b.ip || b.hostname || '').trim();
+  if (!/^[\w.\-:]+$/.test(host)) throw new HttpError(400, 'Bitte zuerst eine IP-Adresse oder einen Hostnamen eintragen');
+  const stored = b.id ? db.prepare('SELECT snmp_community FROM net_devices WHERE id = ?').get(Number(b.id)) : null;
+  const access = b.profile ? mergeProfile(b.profile) : accessOf({
+    snmp_profile: Number(b.snmp_profile) || null, snmp_version: b.snmp_version, snmp_community: b.snmp_community || stored?.snmp_community,
+  });
+  try {
+    const r = await pollSnmp(host, access);
+    const ports = r.ports.ports.filter((p) => PHYSICAL.has(p.type));
+    res.json({
+      ok: true, name: r.system.name, descr: r.system.descr, latency: r.latency, ports: ports.length,
+      values: [
+        (r.system.cpu !== null || r.system.ticks) && 'CPU', r.system.memTotal && 'RAM',
+        r.system.temps.length && 'Temperatur', r.system.fans.length && 'Lüfter',
+      ].filter(Boolean),
+    });
+  } catch (e) {
+    res.json({ ok: false, error: snmpError(e, access) });
+  }
+}));
+
+// ---------- SNMP access profiles ----------
+
+const PROFILE_FIELDS = ['name', 'version', 'port', 'community', 'username', 'auth_protocol', 'auth_key', 'priv_protocol', 'priv_key'];
+const SECRETS = ['community', 'auth_key', 'priv_key'];
+
+const profileRow = (p) => {
+  const { community, auth_key: authKey, priv_key: privKey, ...rest } = p;
+  return {
+    ...rest,
+    has_community: !!community,
+    has_auth_key: !!authKey,
+    has_priv_key: !!privKey,
+    devices: db.prepare('SELECT COUNT(*) AS n FROM net_devices WHERE snmp_profile = ?').get(p.id).n,
+  };
+};
+
+// form values on top of what is stored; secrets left empty keep their value
+function mergeProfile(body) {
+  const old = body.id ? db.prepare('SELECT * FROM snmp_profiles WHERE id = ?').get(Number(body.id)) : null;
+  if (body.id && !old) throw new HttpError(404, 'Diesen SNMP-Zugang gibt es nicht mehr');
+  const v = { ...Object.fromEntries(PROFILE_FIELDS.map((k) => [k, old?.[k] ?? null])), ...pick(body, PROFILE_FIELDS) };
+  for (const k of SECRETS) v[k] = v[k] ? String(v[k]) : old?.[k] ?? null;
+  v.name = text(v.name, 60);
+  v.version = ['1', '2c', '3'].includes(String(v.version)) ? String(v.version) : '2c';
+  v.port = Number(v.port) || 161;
+  if (!Number.isInteger(v.port) || v.port < 1 || v.port > 65535) throw new HttpError(400, 'Ungültiger Port');
+  if (v.version !== '3') {
+    Object.assign(v, { username: null, auth_protocol: null, auth_key: null, priv_protocol: null, priv_key: null });
+    if (!v.community) throw new HttpError(400, 'Bitte die Community angeben');
+    return v;
+  }
+  v.community = null;
+  v.username = text(v.username, 64);
+  if (!v.username) throw new HttpError(400, 'Bitte den Benutzernamen angeben');
+  if (!AUTH_PROTOCOLS.includes(v.auth_protocol)) v.auth_protocol = null;
+  if (!v.auth_protocol || !PRIV_PROTOCOLS.includes(v.priv_protocol)) v.priv_protocol = null;
+  if (!v.auth_protocol) v.auth_key = null;
+  if (!v.priv_protocol) v.priv_key = null;
+  // SNMPv3 itself requires 8 characters (RFC 3414)
+  if (v.auth_protocol && (v.auth_key || '').length < 8) throw new HttpError(400, 'Das Anmelde-Passwort braucht mindestens 8 Zeichen');
+  if (v.priv_protocol && (v.priv_key || '').length < 8) throw new HttpError(400, 'Das Verschlüsselungs-Passwort braucht mindestens 8 Zeichen');
+  return v;
+}
+
+networkRouter.get('/snmp-profiles', (req, res) => res.json(db.prepare('SELECT * FROM snmp_profiles ORDER BY name COLLATE NOCASE').all().map(profileRow)));
+
+networkRouter.post('/snmp-profiles', (req, res) => {
+  const v = mergeProfile({ ...req.body, id: undefined });
+  if (!v.name) throw new HttpError(400, 'Bitte einen Namen angeben');
+  res.json(profileRow(insert('snmp_profiles', v)));
+});
+
+networkRouter.put('/snmp-profiles/:id', (req, res) => {
+  const id = Number(req.params.id);
+  const v = mergeProfile({ ...req.body, id });
+  if (!v.name) throw new HttpError(400, 'Bitte einen Namen angeben');
+  const row = update('snmp_profiles', id, v);
+  for (const d of db.prepare("SELECT id, monitor FROM net_devices WHERE snmp_profile = ? AND monitor = 'snmp'").all(id)) checkSoon(d);
+  res.json(profileRow(row));
+});
+
+networkRouter.delete('/snmp-profiles/:id', (req, res) => {
+  const id = Number(req.params.id);
+  const { n } = db.prepare('SELECT COUNT(*) AS n FROM net_devices WHERE snmp_profile = ?').get(id);
+  if (n) throw new HttpError(409, `Der Zugang wird noch von ${n} ${n === 1 ? 'Gerät' : 'Geräten'} benutzt`);
+  db.prepare('DELETE FROM snmp_profiles WHERE id = ?').run(id);
+  res.json({ ok: true });
+});
+
+// ---------- New devices on the network ----------
+
+networkRouter.get('/net-neighbors', (req, res) => {
+  res.json({ status: neighborStatus(), available: neighborSources().length > 0, items: listNeighbors() });
+});
+
+networkRouter.post('/net-neighbors/scan', ah(async (req, res) => {
+  await scanNeighbors();
+  res.json({ status: neighborStatus(), available: neighborSources().length > 0, items: listNeighbors() });
+}));
+
+networkRouter.post('/net-neighbors/ignore', (req, res) => {
+  ignoreNeighbors(req.body?.macs, req.body?.ignored !== false);
+  res.json({ ok: true });
+});
+
+// ---------- Ping tool and network scan ----------
+
+networkRouter.post('/ping', ah(async (req, res) => res.json(await pingHost(req.body?.host, req.body?.count))));
+
+networkRouter.post('/scan', (req, res) => {
+  const b = req.body || {};
+  const access = accessOf({ snmp_profile: Number(b.profile) || null, snmp_version: b.version, snmp_community: b.community });
+  res.json(startScan({ cidr: b.cidr, access, useSnmp: b.snmp !== false }));
+});
+
+networkRouter.get('/scan', (req, res) => res.json(scanStatus()));

@@ -28,6 +28,7 @@ const Rack = page(() => import('./pages/Rack.jsx'));
 const Docs = page(() => import('./pages/Docs.jsx'));
 const Letters = page(() => import('./pages/Letters.jsx'));
 const Network = page(() => import('./pages/Network.jsx'));
+const NetworkDevice = page(() => import('./pages/NetworkDevice.jsx'));
 const Inventory = page(() => import('./pages/Inventory.jsx'));
 const Files = page(() => import('./pages/Files.jsx'));
 const Settings = page(() => import('./pages/Settings.jsx'));
@@ -76,6 +77,7 @@ export default function App() {
         <Route path="docs/briefe" element={<Letters />} />
         <Route path="docs/briefe/:id" element={<Letters />} />
         <Route path="network" element={<Network />} />
+        <Route path="network/:id" element={<NetworkDevice />} />
         <Route path="inventory" element={<Inventory />} />
         <Route path="files/*" element={<Files />} />
         <Route path="photos" element={<Photos />} />

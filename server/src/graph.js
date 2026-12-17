@@ -76,7 +76,7 @@ export async function entities() {
   for (const d of db.prepare('SELECT * FROM net_devices').all()) {
     add({
       type: 'netdevice', id: d.id, title: d.hostname, sub: [d.kind, d.ip, d.mac].filter(Boolean).join(' · '),
-      url: `/network?q=${encodeURIComponent(d.hostname)}`, status: d.status,
+      url: `/network/${d.id}`, status: d.status,
       ips: d.ip ? [d.ip.trim()] : [], names: [d.hostname], inventory: d.inventory_id, switchDevice: d.switch_device, switchPort: d.switch_port,
       text: [d.hostname, d.ip, d.mac, d.kind, d.location, d.notes].filter(Boolean).join(' '),
     });

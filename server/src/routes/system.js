@@ -466,6 +466,9 @@ systemRouter.post('/settings/homeassistant/test', ah(async (req, res) => {
   res.json({ version: config.version, name: config.location_name });
 }));
 
+// threshold where 0 switches the warning off
+const limit = (v, fallback, max) => Math.min(Math.max(Math.round(Number(v ?? fallback)) || 0, 0), max);
+
 systemRouter.put('/settings/alerts', (req, res) => {
   const b = req.body || {};
   setSetting('alerts', {
@@ -475,6 +478,12 @@ systemRouter.put('/settings/alerts', (req, res) => {
     guestDown: Boolean(b.guestDown),
     proxmoxDown: Boolean(b.proxmoxDown),
     deviceDown: Boolean(b.deviceDown),
+    deviceLimits: Boolean(b.deviceLimits ?? true),
+    netCpu: limit(b.netCpu, 90, 100),
+    netMem: limit(b.netMem, 90, 100),
+    netTemp: limit(b.netTemp, 80, 120),
+    deviceEvents: Boolean(b.deviceEvents ?? true),
+    newDevices: Boolean(b.newDevices),
     diskThreshold: Math.min(Math.max(Number(b.diskThreshold) || 90, 50), 99),
     warrantyDays: Math.min(Math.max(Number(b.warrantyDays) || 30, 1), 365),
     certDays: Math.min(Math.max(Number(b.certDays ?? 14) || 0, 0), 90),

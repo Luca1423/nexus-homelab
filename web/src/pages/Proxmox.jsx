@@ -791,7 +791,7 @@ function GuestOverview({ guest, config, ifaces, devices }) {
                         <div key={a.ip} className="nic-ip">
                           <span className="mono">{a.ip}/{a.prefix}</span>
                           {a.v6 ? <span className="faint">IPv6</span> : dev ? (
-                            <Link to="/network" className="nic-dev"><span className={`dot ${dev.status === 'down' ? 'down' : dev.status === 'up' || dev.status === 'warn' ? 'up' : ''}`} /> {dev.hostname} in der Netzwerk-Doku</Link>
+                            <Link to={`/network/${dev.id}`} className="nic-dev"><span className={`dot ${dev.status === 'down' ? 'down' : dev.status === 'up' || dev.status === 'warn' ? 'up' : ''}`} /> {dev.hostname} im Netzwerk</Link>
                           ) : (
                             <Link to={`/network?${new URLSearchParams({ new: '1', ip: a.ip, hostname: guest.name, kind: guest.type === 'qemu' ? 'VM' : 'LXC', mac: n.mac })}`} className="nic-dev add">
                               <Plus size={13} /> in Netzwerk-Doku anlegen

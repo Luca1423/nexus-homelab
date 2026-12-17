@@ -467,7 +467,7 @@ export default function Dashboard() {
   const problems = [
     ...down.map((s) => ({ text: `${s.name} offline`, to: '/services' })),
     ...offlineNodes.map((n) => ({ text: `Node ${n.node} nicht erreichbar`, to: '/proxmox' })),
-    ...netDown.map((d) => ({ text: `${d.hostname} nicht erreichbar`, to: '/network' })),
+    ...netDown.map((d) => ({ text: `${d.hostname} nicht erreichbar`, to: `/network/${d.id}` })),
     ...fullStorage.map((s) => ({ text: `Speicher ${s.storage} fast voll`, to: '/proxmox' })),
     ...(pveError && pveError.code !== 'not_configured' && moduleOn('proxmox') ? [{ text: 'Proxmox nicht erreichbar', to: '/settings/proxmox' }] : []),
   ].filter((p) => urlOn(p.to));
@@ -558,14 +558,14 @@ export default function Dashboard() {
         ) : (
           <div className="dash-list">
             {netDevices.slice(0, 6).map((d) => (
-              <Link key={d.id} to="/network" className="dash-row">
+              <Link key={d.id} to={`/network/${d.id}`} className="dash-row">
                 <span className={`dot ${d.status === 'warn' ? 'warn' : d.status}`} />
                 <span className="dash-row-main">
                   <strong>{d.hostname}</strong>
                   <small className="mono">{d.ip || d.kind || ''}</small>
                 </span>
                 <span className={`dash-row-side mono ${d.status === 'down' ? 'err-text' : ''}`}>
-                  {d.status === 'down' ? 'offline' : d.status === 'unknown' ? '…' : `${d.latency ?? 0} ms`}
+                  {d.status === 'down' ? 'offline' : d.status === 'unknown' ? '…' : `${(d.latency ?? 0).toLocaleString('de-DE', { maximumFractionDigits: 1 })} ms`}
                   {d.status === 'down' && d.last_change && <small>seit {relative(d.last_change)}</small>}
                 </span>
               </Link>
