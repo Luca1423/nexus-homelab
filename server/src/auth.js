@@ -5,6 +5,7 @@ import QRCode from 'qrcode';
 import { db } from './db.js';
 import { HttpError, ah } from './util.js';
 import { alert, alertSettings } from './monitor.js';
+import { askForModules, modulesPending } from './modules.js';
 
 const COOKIE = 'hl_session';
 const SESSION_TTL = 30 * 24 * 3600 * 1000;
@@ -238,7 +239,8 @@ async function verifyPassword(user, password) {
 export const authRouter = express.Router();
 
 authRouter.get('/status', (req, res) => {
-  res.json({ setupRequired: !hasUsers(), user: sessionUser(req) });
+  const user = sessionUser(req);
+  res.json({ setupRequired: !hasUsers(), user, chooseModules: Boolean(user) && modulesPending() });
 });
 
 authRouter.post('/setup', ah(async (req, res) => {
@@ -246,6 +248,7 @@ authRouter.post('/setup', ah(async (req, res) => {
   validateCredentials(req.body);
   const hash = await bcrypt.hash(req.body.password, 12);
   const info = db.prepare('INSERT INTO users (username, password_hash) VALUES (?, ?)').run(req.body.username.trim(), hash);
+  askForModules();
   recordAttempt(req, req.body.username.trim(), true, 'setup');
   startSession(req, res, info.lastInsertRowid);
   res.json({ ok: true });

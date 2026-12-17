@@ -46,11 +46,15 @@ mkdir -p data/caddy         # vorher anlegen, sonst gehört der Ordner root
 docker compose up -d --build
 ```
 
-Danach im Browser `http://<IP-des-Servers>` öffnen und **gleich** das Admin-Konto anlegen: Bis dahin kann das jeder im Netz tun. Adressen und Schlüssel deiner Dienste trägst du unter *Einstellungen* ein. Alles ist optional.
+Danach im Browser `http://<IP-des-Servers>` öffnen und **gleich** das Admin-Konto anlegen: Bis dahin kann das jeder im Netz tun. Danach fragt Nexus, welche [Module](#module) du nutzen möchtest. Adressen und Schlüssel deiner Dienste trägst du unter *Einstellungen* ein. Alles ist optional.
 
 ## Module
 
-Nexus bringt 18 Module mit: Planer, Finanzen, Essen, Wunschliste, Reisen, Tagebuch, Fotos, Filme & Serien, Spiele, Musik, Zeichnen, Proxmox, Dienste, Netzwerk, Serverschrank, Inventar, Dokumente und Dateien. Was du nicht brauchst, schaltest du unter *Einstellungen → Module* aus. Es verschwindet dann aus Seitenleiste, Suche, Dashboard und Einstellungen, und seine Prüfungen und Meldungen pausieren. Gelöscht wird nichts: Nach dem Einschalten ist alles wieder da.
+Nexus bringt 18 Module mit: Planer, Finanzen, Essen, Wunschliste, Reisen, Tagebuch, Fotos, Filme & Serien, Spiele, Musik, Zeichnen, Proxmox, Dienste, Netzwerk, Serverschrank, Inventar, Dokumente und Dateien. Beim ersten Start wählst du aus, was du brauchst, auf Wunsch mit einem Klick nur Homelab oder nur Alltag:
+
+![Auswahl der Module beim ersten Start](docs/screenshots/auswahl.webp)
+
+Später schaltest du Module unter *Einstellungen → Module* ein oder aus, ohne neu zu installieren. Ein ausgeschaltetes Modul verschwindet aus Seitenleiste, Suche, Dashboard und Einstellungen, und seine Prüfungen und Meldungen pausieren. Gelöscht wird nichts: Nach dem Einschalten ist alles wieder da.
 
 ![Module ein- und ausschalten](docs/screenshots/module.webp)
 

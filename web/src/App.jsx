@@ -3,6 +3,7 @@ import { Navigate, Route, Routes } from 'react-router-dom';
 import { api } from './api.js';
 import Layout from './components/Layout.jsx';
 import Login from './pages/Login.jsx';
+import Welcome from './pages/Welcome.jsx';
 
 // every page is its own chunk, so the first load only fetches the shell and the current page
 const RELOADED = 'hl-chunk-reload';
@@ -58,6 +59,7 @@ export default function App() {
 
   if (!auth) return <div className="center-screen"><div className="spinner" /></div>;
   if (!auth.user) return <Login setup={auth.setupRequired} offline={auth.offline} onDone={refresh} />;
+  if (auth.chooseModules) return <Welcome onDone={refresh} />;
 
   return (
     <Routes>

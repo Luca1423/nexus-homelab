@@ -6,7 +6,7 @@ import {
 import { api } from './api.js';
 
 // The tabs that can be switched off under Einstellungen → Module; `id` is also the first part of the address.
-// Keep the ids in sync with server/src/modules.js.
+// Keep the ids in sync with server/src/modules.js. `needs`: what it takes besides Nexus (shown on the first start).
 export const MODULES = [
   { id: 'planner', section: 'Übersicht', label: 'Planer', icon: CalendarCheck, text: 'Aufgaben, Termine, Müllabfuhr und Erinnerungen' },
   { id: 'finance', section: 'Alltag', label: 'Finanzen', icon: Wallet, text: 'Ausgaben mit Kategorien' },
@@ -14,12 +14,12 @@ export const MODULES = [
   { id: 'wishlist', section: 'Alltag', label: 'Wunschliste', icon: Gift, text: 'Wünsche mit täglicher Preisprüfung' },
   { id: 'travel', section: 'Alltag', label: 'Reisen', icon: Plane, text: 'Reiseplanung, Buchungen und Packlisten' },
   { id: 'journal', section: 'Alltag', label: 'Tagebuch', icon: NotebookPen, text: 'Tägliche Einträge mit Stimmung, Arbeit und Essen' },
-  { id: 'photos', section: 'Medien', label: 'Fotos', icon: Images, text: 'Bilder und Diashow aus Immich' },
-  { id: 'media', section: 'Medien', label: 'Filme & Serien', icon: Clapperboard, text: 'Merkliste, Fortschritt und neue Folgen' },
-  { id: 'games', section: 'Medien', label: 'Spiele', icon: Gamepad2, text: 'Spieleliste mit Steam-Abgleich' },
-  { id: 'music', section: 'Medien', label: 'Musik', icon: Music, text: 'Spotify steuern und Songs bewerten' },
+  { id: 'photos', section: 'Medien', label: 'Fotos', icon: Images, text: 'Bilder und Diashow aus Immich', needs: 'Immich-Server' },
+  { id: 'media', section: 'Medien', label: 'Filme & Serien', icon: Clapperboard, text: 'Merkliste, Fortschritt und neue Folgen', needs: 'TMDB-Schlüssel (kostenlos)' },
+  { id: 'games', section: 'Medien', label: 'Spiele', icon: Gamepad2, text: 'Spieleliste mit Steam-Abgleich', needs: 'IGDB-Schlüssel (kostenlos)' },
+  { id: 'music', section: 'Medien', label: 'Musik', icon: Music, text: 'Spotify steuern und Songs bewerten', needs: 'Spotify-Konto' },
   { id: 'draw', section: 'Medien', label: 'Zeichnen', icon: Brush, text: 'Zeichnungen mit Ebenen' },
-  { id: 'proxmox', section: 'Homelab', label: 'Proxmox', icon: Cpu, text: 'Nodes, VMs und Container überwachen und steuern' },
+  { id: 'proxmox', section: 'Homelab', label: 'Proxmox', icon: Cpu, text: 'Nodes, VMs und Container überwachen und steuern', needs: 'Proxmox VE' },
   { id: 'services', section: 'Homelab', label: 'Dienste', icon: Globe, text: 'Links mit Verfügbarkeits-Check' },
   { id: 'network', section: 'Homelab', label: 'Netzwerk', icon: Network, text: 'Geräte, IP-Adressen und Überwachung' },
   { id: 'rack', section: 'Homelab', label: 'Serverschrank', icon: Server, text: 'Rack zeichnen und Ports belegen' },
