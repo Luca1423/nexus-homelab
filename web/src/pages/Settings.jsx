@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, NavLink, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
-  ArrowLeft, Bell, BellRing, Check, ChevronRight, Clapperboard, Cpu, DatabaseBackup, Download, House, Images, KeyRound, Mail,
+  ArrowLeft, Bell, BellRing, Check, ChevronRight, Clapperboard, Cpu, DatabaseBackup, Download, House, RefreshCw, Images, KeyRound, Mail,
   Monitor, Moon, Music, Palette, Search, ShieldCheck, Shuffle, Star, Sun, Copy, ExternalLink, LogIn, Unplug, CalendarCheck, Plane, Smartphone,
   Gamepad2, Library, LayoutGrid, Server, BookOpen, ChevronDown, CircleAlert, Undo2,
 } from 'lucide-react';
@@ -499,6 +499,57 @@ function ModuleSettings() {
   );
 }
 
+/* ---------- updates ---------- */
+
+const UPDATE_COMMANDS = 'git pull\ndocker compose up -d --build';
+
+function UpdateSettings({ info, onInfo }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const run = async (fn) => {
+    setBusy(true); setError('');
+    try { onInfo(await fn()); } catch (e) { setError(e.message); } finally { setBusy(false); }
+  };
+  const checked = info.checkedAt ? new Date(info.checkedAt).toLocaleString('de-DE', { dateStyle: 'medium', timeStyle: 'short' }) : null;
+  return (
+    <>
+      <SetCard title="Version" description="Nexus meldet neue Versionen nur. Installiert wird ein Update auf dem Server.">
+        <div className="set-rows">
+          <SetRow title="Installiert" description={info.latest ? `Version ${info.latest} ist verfügbar` : checked ? 'Das ist die neueste Version' : 'Noch nicht nach Updates gesucht'}>
+            <span className="badge">{info.version}</span>
+          </SetRow>
+          <SetRow title="Zuletzt geprüft" description={checked || 'Noch nie'}>
+            <button type="button" className="btn sm" disabled={busy} onClick={() => run(() => api.post('/api/updates/check'))}>{busy ? 'Prüfe…' : 'Jetzt prüfen'}</button>
+          </SetRow>
+          <ToggleRow title="Täglich nach Updates suchen" description="Liest einmal am Tag die Änderungsliste von GitHub. Über dein Nexus wird dabei nichts übertragen, GitHub sieht nur deine öffentliche IP-Adresse."
+            value={info.enabled} disabled={busy} onChange={(v) => run(() => api.put('/api/updates', { enabled: v }))} />
+        </div>
+        {error && <Result value={{ ok: false, text: error }} />}
+      </SetCard>
+      {info.latest && (
+        <SetCard title="Installieren" description="Auf dem Server im Ordner von Nexus ausführen. Deine Daten bleiben erhalten, ein Backup vorher schadet trotzdem nicht."
+          actions={<>
+            <a className="btn ghost" href={`${info.url}#aktualisieren`} target="_blank" rel="noopener noreferrer">Anleitung <ExternalLink size={13} /></a>
+            <div className="spacer" />
+            <button type="button" className="btn primary" onClick={() => copyText(UPDATE_COMMANDS)}><Copy size={15} /> Befehle kopieren</button>
+          </>}>
+          <pre className="set-cmd">{UPDATE_COMMANDS}</pre>
+        </SetCard>
+      )}
+      {info.entries.length > 0 && (
+        <SetCard title="Neuerungen" description="Was seit deiner Version dazugekommen ist.">
+          {info.entries.map((e) => (
+            <div key={e.version} className="set-changes">
+              <h3>{e.version}{e.date && <small>{e.date}</small>}</h3>
+              <ul>{e.changes.map((c, i) => <li key={i}>{c}</li>)}</ul>
+            </div>
+          ))}
+        </SetCard>
+      )}
+    </>
+  );
+}
+
 /* ---------- categories ---------- */
 
 // `sections`: the cards of that page as [section-bar label, extra search words]; the overview search finds them
@@ -554,6 +605,8 @@ const GROUPS = [
         sections: [['App-Sperre', 'fingerabdruck pin sperrzeit'], ['Server', 'adresse vpn'], ['Version', 'update']] },
       { id: 'backup', icon: DatabaseBackup, color: '#64748b', title: 'Backup', text: 'Datenbank herunterladen', keywords: 'sicherung export datenbank',
         sections: [['Datenbank', 'herunterladen']] },
+      { id: 'updates', icon: RefreshCw, color: '#475569', title: 'Updates', text: 'Version und neue Funktionen', keywords: 'update aktualisieren version neu änderungen changelog github',
+        sections: [['Version', 'installiert prüfen suchen'], ['Installieren', 'befehl git docker'], ['Neuerungen', 'änderungen changelog']] },
     ],
   },
 ];
@@ -598,6 +651,9 @@ function statusInfo(id, saved, sec) {
       const n = MODULES.filter((m) => !moduleOn(m.id)).length;
       return { tone: 'info', text: n ? `${n} aus` : 'Alle an' };
     }
+    case 'updates':
+      if (!saved.updates) return null;
+      return saved.updates.latest ? { tone: 'warn', text: `${saved.updates.latest} verfügbar` } : { tone: 'info', text: `Version ${saved.updates.version}` };
     case 'appearance': return { tone: 'info', text: DESIGNS.find((d) => d.id === getDesign())?.name + (isCustomized() ? ' · angepasst' : '') };
     case 'security':
       if (!sec) return null;
@@ -875,7 +931,7 @@ function Overview({ saved, sec, onSaved }) {
       </header>
     )}>
       {attention.length > 0 && (
-        <SetCard title="Zu erledigen" description="Diese Einstellungen sind halb fertig.">
+        <SetCard title="Zu erledigen" description="Hier fehlt noch etwas.">
           <div className="set-rows">
             {attention.map(({ i, st }) => (
               <SetRow key={i.id} title={i.title} description={<span className="set-warn-text">{st.text}</span>}>
@@ -1444,6 +1500,9 @@ export default function Settings() {
       break;
     case 'modules':
       body = <ModuleSettings />;
+      break;
+    case 'updates':
+      body = <UpdateSettings info={saved.updates} onInfo={(updates) => setSaved((x) => ({ ...x, updates }))} />;
       break;
     case 'planner':
       body = <PlannerSettings />;

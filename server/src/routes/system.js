@@ -20,6 +20,7 @@ import { haRestart } from '../halive.js';
 import * as media from '../media.js';
 import * as jellyfin from '../jellyfin.js';
 import * as games from '../games.js';
+import { updateInfo } from '../updates.js';
 
 export const systemRouter = express.Router();
 
@@ -201,6 +202,7 @@ function masked() {
       return { ...c, token: '', hasToken: Boolean(c.token) };
     })(),
     alerts: getSetting('alerts', ALERT_DEFAULTS),
+    updates: updateInfo(),
     homeassistant: (() => {
       const c = getSetting('homeassistant', HA_DEFAULTS);
       return { url: c.url, verifyTls: c.verifyTls, token: '', hasToken: Boolean(c.token) };

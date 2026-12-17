@@ -60,8 +60,30 @@ Nexus bringt 18 Module mit: Planer, Finanzen, Essen, Wunschliste, Reisen, Tagebu
 |---|---|
 | Status / Logs | `docker compose ps` · `docker compose logs -f` |
 | Neu starten | `docker compose restart` |
-| Aktualisieren | `git pull && docker compose up -d --build` |
 | Stoppen | `docker compose down` |
+
+## Aktualisieren
+
+Im geklonten Ordner auf dem Server:
+
+```bash
+git pull
+docker compose up -d --build
+```
+
+Der zweite Befehl baut Nexus neu und startet es. Das dauert ein paar Minuten, die meiste Zeit davon läuft die alte Version weiter. Deine Daten in `data/` und deine Einstellungen in `.env` bleiben erhalten.
+
+**Vorher sichern:** Halte Nexus mit `docker compose stop` an und kopiere den Ordner `data/`.
+
+Wenn etwas klemmt:
+
+- *permission denied* bei Docker: einmal ab- und wieder anmelden oder `sudo` voranstellen.
+- *Your local changes would be overwritten*: Du hast Dateien von Nexus geändert. Mit `git stash` legst du deine Änderungen beiseite, mit `git stash pop` holst du sie nach dem Update zurück.
+- Alte Images belegen Platz: `docker image prune` räumt sie auf.
+
+**Neue Versionen** zeigt Nexus unter *Einstellungen → Updates* an, zusammen mit den Neuerungen. Dafür liest es einmal am Tag die [Änderungsliste](CHANGELOG.md) von GitHub. Über deine Installation wird dabei nichts übertragen, GitHub sieht nur deine öffentliche IP-Adresse. Wer das nicht möchte, schaltet *Täglich nach Updates suchen* dort aus.
+
+Die Android-App zeigt die Oberfläche vom Server und ist damit automatisch aktuell. Neu bauen musst du sie nur, wenn sich im Ordner `app/` etwas geändert hat.
 
 ## Einstellungen in `.env`
 
@@ -140,7 +162,7 @@ Die App in `app/` ist eine Hülle um die Weboberfläche. `app/build.sh` baut sie
 
 ## Lizenz
 
-Nexus steht unter der [GNU Affero General Public License v3.0](LICENSE) (nur Version 3). Du darfst es nutzen, ändern und weitergeben. Wer eine geänderte Version weitergibt oder anderen über ein Netzwerk anbietet, muss deren Quellcode unter derselben Lizenz offenlegen. Den Link dazu in der Oberfläche änderst du in `web/src/source.js`.
+Nexus steht unter der [GNU Affero General Public License v3.0](LICENSE) (nur Version 3). Du darfst es nutzen, ändern und weitergeben. Wer eine geänderte Version weitergibt oder anderen über ein Netzwerk anbietet, muss deren Quellcode unter derselben Lizenz offenlegen. Den Link dazu in der Oberfläche änderst du in `web/src/source.js`, die Quelle für Updates in `server/src/updates.js`.
 
 Copyright (C) 2026 Majesto (Luca1423)
 

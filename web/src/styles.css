@@ -2426,6 +2426,11 @@ a.set-tr:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px;
 .set-subhead { display: flex; flex-direction: column; gap: 2px; margin: 18px 0 10px; }
 .set-subhead small { color: var(--text-2); font-size: calc(13px * var(--fs, 1)); }
 .set-small { font-size: calc(13px * var(--fs, 1)); }
+.set-cmd { margin: 0; padding: 12px 14px; background: var(--surface-2); border: 1px solid var(--border); border-radius: calc(6px * var(--round)); font-size: calc(13px * var(--fs, 1)); line-height: 1.6; overflow-x: auto; }
+.set-changes h3 { margin: 0 0 6px; font-size: calc(15px * var(--fs, 1)); display: flex; align-items: baseline; gap: 8px; }
+.set-changes h3 small { font-weight: 400; color: var(--text-3); }
+.set-changes ul { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 5px; line-height: 1.5; }
+.set-changes + .set-changes { border-top: 1px solid var(--border); padding-top: 14px; }
 .set-services { display: flex; flex-direction: column; gap: 10px; align-items: flex-start; }
 .set-services-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 8px; width: 100%; }
 .set-service { display: flex; align-items: center; gap: 9px; padding: 5px 10px 5px 5px; border-radius: calc(9px * var(--round)); border: 1px solid var(--border); background: var(--surface); color: var(--text); font: inherit; font-size: calc(13px * var(--fs, 1)); font-weight: 500; cursor: pointer; text-align: left; min-width: 0; }
