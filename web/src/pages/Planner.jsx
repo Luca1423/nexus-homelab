@@ -255,6 +255,12 @@ function TaskDrawer({ id, lists, onClose, onChanged }) {
                     {t.remind != null && !t.due_time && <span className="hint">Ohne Uhrzeit gilt 9:00 Uhr.</span>}
                   </label>
                 )}
+                {!t.parent_id && (
+                  <label className="check" title={t.link ? 'Aufgaben zu Briefen, Reisen und Tagebuch sieht immer nur, wer sie angelegt hat' : undefined}>
+                    <input type="checkbox" checked={!!t.private} disabled={t.private && ['letter', 'trip', 'journal'].includes(t.link_type)} onChange={(e) => change({ private: e.target.checked })} />
+                    Nur für mich sichtbar
+                  </label>
+                )}
                 <label className="field"><span>Notizen</span>
                   <textarea value={t.notes || ''} onChange={(e) => change({ notes: e.target.value }, 800)} placeholder="Details, Links, Nummern …" rows={4} />
                 </label>
@@ -817,7 +823,7 @@ export default function Planner() {
             <button className="btn icon" onClick={() => step(1)} aria-label="Weiter"><ChevronRight size={18} /></button>
           </div>
         )}
-        <button className="btn" onClick={() => setNewEvent({ date: tab === 'week' && !isCurrent ? weekStart(anchor) : todayIso() })}><CalendarDays size={15} /> Termin</button>
+        <button className="btn edit-only" onClick={() => setNewEvent({ date: tab === 'week' && !isCurrent ? weekStart(anchor) : todayIso() })}><CalendarDays size={15} /> Termin</button>
         <Link to="/settings/planner" className="btn icon ghost pl-gear" title="Planer-Einstellungen" aria-label="Planer-Einstellungen"><Settings size={18} /></Link>
       </div>
 

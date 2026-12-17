@@ -5403,3 +5403,43 @@ a.kpi:hover { background: var(--surface-2); }
   .bk-state, .bk-job { justify-self: end; text-align: right; }
   .bk-row .btn { grid-column: 1 / -1; justify-self: start; margin-left: -10px; }
 }
+
+/* ---------- rights: a page somebody may only look at ---------- */
+.readonly-note { margin: 0 0 14px; padding: 8px 12px; border: 1px solid var(--border); background: var(--surface-2); color: var(--text-2); font-size: calc(13px * var(--fs, 1)); border-radius: var(--radius); }
+/* everything that creates, changes or deletes; `data-view` marks a main button that only opens something */
+.readonly .btn.primary:not([href]):not([data-view]), .readonly .btn.danger, .readonly .edit-only, .readonly .pl-quick,
+.readonly button:has(> .lucide-pencil), .readonly button:has(> .lucide-trash-2), .readonly button:has(> .lucide-plus), .readonly button:has(> .lucide-folder-plus),
+.readonly button:has(> .lucide-upload), .readonly button:has(> .lucide-grip-vertical), .readonly button:has(> .lucide-copy-plus),
+.readonly button:is([title="Starten"], [title="Herunterfahren"], [title="Neustarten"], [title="Hart stoppen"], [title="Konsole"]) { display: none; }
+
+/* ---------- Einstellungen → Benutzer ---------- */
+.us-row { padding-top: 0; padding-bottom: 0; flex-wrap: nowrap; }
+.us-main { flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px; padding: 11px 0; background: none; border: 0; text-align: left; color: inherit; font: inherit; cursor: pointer; }
+.us-main:hover strong { color: var(--accent); }
+.us-rights { display: flex; flex-direction: column; gap: 16px; }
+.us-rights-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.us-rights fieldset { border: 0; border-top: 1px solid var(--border); margin: 0; padding: 0; min-width: 0; }
+.us-rights legend { padding: 0 8px 0 0; font-size: calc(12.5px * var(--fs, 1)); font-weight: 600; color: var(--text-3); }
+.us-right { display: flex; align-items: center; gap: 10px; padding: 6px 0; }
+.us-right + .us-right { border-top: 1px solid var(--border); }
+.us-right > svg { flex-shrink: 0; }
+.us-right-name { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.us-right-name small { color: var(--text-3); font-size: calc(12px * var(--fs, 1)); }
+.us-right .seg { flex-shrink: 0; }
+@media (max-width: 600px) {
+  .us-right { flex-wrap: wrap; }
+  .us-right .seg { width: 100%; }
+  .us-right .seg button { flex: 1; }
+}
+/* looking only: no ticking off, no dragging, no typing into what is already there */
+.readonly .pl-check, .readonly .td-check, .readonly .jr-mood button, .readonly .rk-lib-item, .readonly .rk-port, .readonly .pl-title-input,
+.readonly :is(.modal-body, .pl-drawer-body, .jr-paper, .jr-slip) :is(input, select, textarea, .seg button, .switch) { pointer-events: none; }
+/* links to connections that only an admin can set up */
+.member a:is([href="/settings/proxmox"], [href="/settings/homeassistant"], [href="/settings/immich"], [href="/settings/modules"]) { display: none; }
+.rack-area.looking:not(.narrow) { grid-template-columns: minmax(0, 1fr) 300px; }
+
+/* fewer figures (modules switched off or not allowed): the rest shares the width */
+.dash-strip.few { display: flex; flex-wrap: wrap; }
+.dash-strip.few .dash-strip-item { flex: 1 1 calc(100% / 6); }
+@media (max-width: 1280px) { .dash-strip.few .dash-strip-item { flex-basis: 30%; } }
+@media (max-width: 700px) { .dash-strip.few .dash-strip-item { flex-basis: 40%; } }

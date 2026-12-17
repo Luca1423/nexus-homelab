@@ -2,6 +2,15 @@
 
 Nexus liest diese Datei für den Hinweis „Update verfügbar“. Neue Versionen kommen nach oben, jede Änderung ist ein Punkt.
 
+## 1.5.0 – 17.12.2026
+
+- Mehrere Benutzer: Unter Einstellungen → Benutzer legst du Konten an und stellst für jedes pro Modul ein, ob jemand es gar nicht sieht, nur ansehen oder auch bearbeiten darf.
+- Tagebuch, Finanzen, Essen, Reisen, Wunschliste, Briefe, Zeichnungen, Musik, Spiele, Filme & Serien, Dashboard und Design sind für jeden getrennt. Planer, Dokumentation und alles rund ums Homelab sind für alle gleich.
+- Jeder hat eigene Dateien, dazu kommt der Ordner „Gemeinsam“ für alle.
+- Aufgaben im Planer lassen sich auf „Nur für mich sichtbar“ stellen.
+- Dein bisheriges Konto wird beim Update Admin und behält alle Daten. Vorher wird die Datenbank kopiert (data/homelab.db.bak-before-accounts).
+- Das Backup unter Einstellungen ist jetzt ein Archiv mit allen Datenbanken. Wie man es zurückspielt, steht in der README.
+
 ## 1.4.1 – 17.12.2026
 
 - Neuer Bereich Backups unter Proxmox: Er zeigt für jede VM und jeden Container das letzte Backup, dazu Aufträge und die letzten Läufe. Zusätzliche Rechte für den API-Token sind nicht nötig.

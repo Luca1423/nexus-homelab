@@ -1,6 +1,7 @@
 import { lazy, useCallback, useEffect, useState } from 'react';
 import { Navigate, Route, Routes } from 'react-router-dom';
 import { api } from './api.js';
+import { setUser } from './access.js';
 import Layout from './components/Layout.jsx';
 import Login from './pages/Login.jsx';
 import Welcome from './pages/Welcome.jsx';
@@ -48,7 +49,7 @@ export default function App() {
   const [auth, setAuth] = useState(null);
 
   const refresh = useCallback(() => {
-    api.get('/api/auth/status').then(setAuth).catch(() => setAuth({ user: null, setupRequired: false, offline: true }));
+    api.get('/api/auth/status').then((a) => { setUser(a.user); setAuth(a); }).catch(() => setAuth({ user: null, setupRequired: false, offline: true }));
   }, []);
 
   useEffect(() => {
@@ -64,7 +65,7 @@ export default function App() {
 
   return (
     <Routes>
-      <Route element={<Layout user={auth.user} onLogout={refresh} />}>
+      <Route element={<Layout key={auth.user.id} user={auth.user} onLogout={refresh} />}>
         <Route index element={<Dashboard />} />
         <Route path="proxmox" element={<Proxmox />} />
         <Route path="proxmox/:type/:vmid" element={<Proxmox />} />

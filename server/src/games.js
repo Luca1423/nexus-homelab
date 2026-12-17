@@ -1,13 +1,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { db, getSetting, DATA_DIR, ALERT_DEFAULTS } from './db.js';
+import { db, getSetting, personalAlert, personalSchema, perUser, DATA_DIR, ALERT_DEFAULTS } from './db.js';
 import { HttpError, isoDay } from './util.js';
 import { sendMail } from './mailer.js';
 import { sendNtfy } from './ntfy.js';
 import { moduleJob } from './modules.js';
 
 // Spiele: details, covers, time to beat and similar games come from IGDB (Twitch), the library and
-// the play time from Steam. The own list lives in homelab.db, like the films.
+// the play time from Steam. The own list lives in the personal database, like the films.
 // IGDB renamed a few fields in 2025 (category → game_type, external_games.category → external_game_source),
 // so queries ask for "*" and the code reads whichever of the old and new names is there.
 
@@ -26,75 +26,77 @@ export const STEAM_DEFAULTS = { apiKey: '', steamId: '', autoAdd: true };
 export const STATUSES = ['playing', 'planned', 'paused', 'done', 'dropped'];
 export const PLATFORMS = ['PC (Steam)', 'PC', 'Steam Deck', 'PlayStation 5', 'PlayStation 4', 'Nintendo Switch 2', 'Nintendo Switch', 'Xbox Series', 'Xbox One', 'Handy', 'Sonstige'];
 
-db.exec(`
-CREATE TABLE IF NOT EXISTS games (
-  id INTEGER PRIMARY KEY,
-  igdb_id INTEGER UNIQUE,
-  steam_appid INTEGER UNIQUE,
-  title TEXT NOT NULL,
-  slug TEXT,
-  year INTEGER,
-  release_date TEXT,
-  cover TEXT,
-  artwork TEXT,
-  summary TEXT,
-  summary_de TEXT,
-  summary_at INTEGER,
-  genres TEXT,
-  platforms TEXT,
-  companies TEXT,
-  franchise TEXT,
-  kind TEXT,
-  parent TEXT,
-  total_rating REAL,
-  total_votes INTEGER,
-  igdb_rating REAL,
-  igdb_votes INTEGER,
-  critic_rating REAL,
-  critic_votes INTEGER,
-  ttb TEXT,
-  similar TEXT,
-  multiplayer_only INTEGER DEFAULT 0,
-  status TEXT NOT NULL DEFAULT 'planned',
-  platform TEXT,
-  my_rating REAL,
-  completed INTEGER DEFAULT 0,
-  endless INTEGER DEFAULT 0,
-  playtime INTEGER,
-  started_on TEXT,
-  finished_on TEXT,
-  notes TEXT,
-  added_at INTEGER,
-  updated_at INTEGER,
-  refreshed_at INTEGER
-);
-CREATE TABLE IF NOT EXISTS game_steam (
-  appid INTEGER PRIMARY KEY,
-  name TEXT,
-  playtime INTEGER DEFAULT 0,
-  playtime_2w INTEGER DEFAULT 0,
-  last_played INTEGER,
-  igdb_id INTEGER,
-  matched_at INTEGER,
-  ach_done INTEGER,
-  ach_total INTEGER,
-  ach_at INTEGER,
-  ignored INTEGER DEFAULT 0,
-  first_seen INTEGER,
-  seen_at INTEGER
-);
-CREATE TABLE IF NOT EXISTS game_playlog (
-  appid INTEGER NOT NULL,
-  day TEXT NOT NULL,
-  minutes INTEGER NOT NULL,
-  PRIMARY KEY (appid, day)
-);
-CREATE TABLE IF NOT EXISTS game_hidden (
-  igdb_id INTEGER PRIMARY KEY,
-  hidden_at INTEGER
-);
-CREATE TABLE IF NOT EXISTS game_meta (key TEXT PRIMARY KEY, value TEXT);
-`);
+personalSchema(() => {
+  db.exec(`
+  CREATE TABLE IF NOT EXISTS games (
+    id INTEGER PRIMARY KEY,
+    igdb_id INTEGER UNIQUE,
+    steam_appid INTEGER UNIQUE,
+    title TEXT NOT NULL,
+    slug TEXT,
+    year INTEGER,
+    release_date TEXT,
+    cover TEXT,
+    artwork TEXT,
+    summary TEXT,
+    summary_de TEXT,
+    summary_at INTEGER,
+    genres TEXT,
+    platforms TEXT,
+    companies TEXT,
+    franchise TEXT,
+    kind TEXT,
+    parent TEXT,
+    total_rating REAL,
+    total_votes INTEGER,
+    igdb_rating REAL,
+    igdb_votes INTEGER,
+    critic_rating REAL,
+    critic_votes INTEGER,
+    ttb TEXT,
+    similar TEXT,
+    multiplayer_only INTEGER DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'planned',
+    platform TEXT,
+    my_rating REAL,
+    completed INTEGER DEFAULT 0,
+    endless INTEGER DEFAULT 0,
+    playtime INTEGER,
+    started_on TEXT,
+    finished_on TEXT,
+    notes TEXT,
+    added_at INTEGER,
+    updated_at INTEGER,
+    refreshed_at INTEGER
+  );
+  CREATE TABLE IF NOT EXISTS game_steam (
+    appid INTEGER PRIMARY KEY,
+    name TEXT,
+    playtime INTEGER DEFAULT 0,
+    playtime_2w INTEGER DEFAULT 0,
+    last_played INTEGER,
+    igdb_id INTEGER,
+    matched_at INTEGER,
+    ach_done INTEGER,
+    ach_total INTEGER,
+    ach_at INTEGER,
+    ignored INTEGER DEFAULT 0,
+    first_seen INTEGER,
+    seen_at INTEGER
+  );
+  CREATE TABLE IF NOT EXISTS game_playlog (
+    appid INTEGER NOT NULL,
+    day TEXT NOT NULL,
+    minutes INTEGER NOT NULL,
+    PRIMARY KEY (appid, day)
+  );
+  CREATE TABLE IF NOT EXISTS game_hidden (
+    igdb_id INTEGER PRIMARY KEY,
+    hidden_at INTEGER
+  );
+  CREATE TABLE IF NOT EXISTS game_meta (key TEXT PRIMARY KEY, value TEXT);
+  `);
+});
 
 const metaGet = (k) => db.prepare('SELECT value FROM game_meta WHERE key = ?').get(k)?.value ?? null;
 const metaSet = (k, v) => db.prepare('INSERT INTO game_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(k, v == null ? null : String(v));
@@ -732,11 +734,12 @@ async function matchSteam(appids) {
   return out;
 }
 
-let syncJob = null;
+// what runs or is remembered for each account on its own
+const mem = perUser(() => ({ syncJob: null, importJob: null, sug: { key: '', ts: 0, value: null } }));
 export function syncStatus() {
   return {
     configured: steamConfigured(),
-    running: Boolean(syncJob),
+    running: Boolean(mem().syncJob),
     syncedAt: Number(metaGet('steam_synced_at')) || null,
     error: metaGet('steam_error'),
     private: metaGet('steam_private') === '1',
@@ -821,13 +824,14 @@ async function syncAchievements(played) {
 
 export function syncSteam() {
   if (!steamConfigured()) return Promise.reject(new HttpError(400, 'Steam ist noch nicht eingerichtet'));
-  if (!syncJob) {
-    syncJob = doSync()
+  const m = mem();
+  if (!m.syncJob) {
+    m.syncJob = doSync()
       .then(() => metaSet('steam_error', null))
       .catch((e) => { metaSet('steam_error', e.message); console.error('Steam-Abgleich:', e.message); })
-      .finally(() => { syncJob = null; });
+      .finally(() => { m.syncJob = null; });
   }
-  return syncJob;
+  return m.syncJob;
 }
 
 // the Steam library for the import dialog: everything not on the list yet
@@ -841,20 +845,21 @@ export function library() {
   };
 }
 
-let importJob = null;
 export function importStatus() {
+  const { importJob } = mem();
   return importJob ? { running: !importJob.finished, done: importJob.done, total: importJob.total, failed: importJob.failed } : { running: false, done: 0, total: 0, failed: [] };
 }
 
 export function startImport(items) {
-  if (importJob && !importJob.finished) throw new HttpError(409, 'Es läuft schon ein Import');
+  const m = mem();
+  if (m.importJob && !m.importJob.finished) throw new HttpError(409, 'Es läuft schon ein Import');
   const list = (Array.isArray(items) ? items : [])
     .map((x) => ({ appid: Number(x?.appid), status: STATUSES.includes(x?.status) ? x.status : 'planned' }))
     .filter((x) => x.appid > 0)
     .slice(0, 2000);
   if (!list.length) throw new HttpError(400, 'Keine Spiele ausgewählt');
   const job = { total: list.length, done: 0, failed: [], finished: false };
-  importJob = job;
+  m.importJob = job;
   (async () => {
     // IGDB data for all matched games in a few requests
     let prefetched = null;
@@ -912,7 +917,6 @@ async function cards(ids) {
   return out;
 }
 
-const sugCache = { key: '', ts: 0, value: null };
 export async function suggestions({ onlyOwned = false } = {}) {
   const own = db.prepare('SELECT id, igdb_id, title, status, my_rating, similar, updated_at FROM games').all();
   const known = new Set(own.map((m) => m.igdb_id).filter(Boolean));
@@ -928,6 +932,7 @@ export async function suggestions({ onlyOwned = false } = {}) {
   seeds = seeds.sort((a, b) => (b.my_rating || 0) - (a.my_rating || 0) || b.updated_at - a.updated_at).slice(0, 15);
 
   const key = JSON.stringify([seeds.map((s) => [s.igdb_id, s.my_rating]), [...known].length, onlyOwned]);
+  const sugCache = mem().sug;
   if (sugCache.key === key && Date.now() - sugCache.ts < 6 * 3600000) return sugCache.value;
 
   let items = [];
@@ -1002,12 +1007,12 @@ export function hide(igdbId) {
   const id = Number(igdbId);
   if (!(id > 0)) throw new HttpError(400, 'Ungültiges Spiel');
   db.prepare('INSERT OR REPLACE INTO game_hidden (igdb_id, hidden_at) VALUES (?, ?)').run(id, Date.now());
-  sugCache.key = '';
+  mem().sug.key = '';
 }
 
 export function unhideAll() {
   db.prepare('DELETE FROM game_hidden').run();
-  sugCache.key = '';
+  mem().sug.key = '';
 }
 
 export function playing() {
@@ -1201,7 +1206,7 @@ function releasesToday() {
   if (settings.gameReleases === false) return;
   for (const g of db.prepare("SELECT title FROM games WHERE release_date = ? AND status IN ('planned', 'playing', 'paused')").all(today)) {
     const message = `${g.title} erscheint heute`;
-    db.prepare('INSERT INTO alerts (ts, level, source, message) VALUES (?, ?, ?, ?)').run(Date.now(), 'ok', 'Spiele', message);
+    personalAlert('Spiele', message);
     if (settings.ntfy) sendNtfy('ok', 'Neues Spiel', message, undefined, { tags: ['video_game'] }).catch((e) => console.error('ntfy fehlgeschlagen:', e.message));
     if (settings.email) sendMail(`[Nexus] ${message}`, `${new Date().toLocaleString('de-DE')}\n${message}`).catch((e) => console.error('E-Mail fehlgeschlagen:', e.message));
   }
@@ -1211,13 +1216,13 @@ export function startGames() {
   const run = (fn) => Promise.resolve().then(fn).catch((e) => console.error('Spiele:', e.message));
   setInterval(() => { try { pruneImages(); } catch (e) { console.error('Spiele-Bild-Cache:', e.message); } }, 6 * 3600000);
   // Steam every two hours: the play time since the last time counts for that day
-  const steam = moduleJob('games', () => run(() => steamConfigured() && syncSteam()));
+  const steam = moduleJob('games', () => run(() => steamConfigured() && syncSteam()), { perUser: true });
   setTimeout(steam, 90000);
   setInterval(steam, 2 * 3600000);
-  const stale = moduleJob('games', () => run(refreshStale));
+  const stale = moduleJob('games', () => run(refreshStale), { perUser: true });
   setTimeout(stale, 120000);
   setInterval(stale, 3 * 3600000);
-  const release = moduleJob('games', () => run(() => new Date().getHours() >= 9 && releasesToday()));
+  const release = moduleJob('games', () => run(() => new Date().getHours() >= 9 && releasesToday()), { perUser: true });
   setTimeout(release, 150000);
   setInterval(release, 30 * 60000);
 }

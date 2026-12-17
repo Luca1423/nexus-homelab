@@ -25,7 +25,9 @@ import { startMedia } from './media.js';
 import { startJellyfin } from './jellyfin.js';
 import { startGames } from './games.js';
 import { startMonitors } from './monitor.js';
-import { DATA_DIR } from './db.js';
+import { DATA_DIR, runAs } from './db.js';
+import { guard } from './access.js';
+import { usersRouter } from './routes/users.js';
 import { attachConsole } from './console.js';
 import { modulesRouter } from './modules.js';
 import { updatesRouter, startUpdates } from './updates.js';
@@ -48,7 +50,9 @@ app.use((req, res, next) => {
 app.use('/api/auth', express.json({ limit: '100kb' }), authRouter);
 // calendar subscription for phones; the secret token in the address replaces the login
 app.use(icsRouter);
-app.use('/api', requireAuth, express.json({ limit: '25mb' }), modulesRouter, updatesRouter, dataRouter, networkRouter, widgetsRouter, filesRouter, systemRouter, mediaRouter, gamesRouter, financeRouter, travelRouter, spotifyRouter, journalRouter, plannerRouter, foodRouter, wishlistRouter, lettersRouter, todayRouter, drawingsRouter);
+// from here on everything runs as the person who is signed in (db.js), and only if they have the right to it (access.js)
+app.use('/api', requireAuth, express.json({ limit: '25mb' }), (req, res, next) => runAs(req.user, next), guard);
+app.use('/api', modulesRouter, usersRouter, updatesRouter, dataRouter, networkRouter, widgetsRouter, filesRouter, systemRouter, mediaRouter, gamesRouter, financeRouter, travelRouter, spotifyRouter, journalRouter, plannerRouter, foodRouter, wishlistRouter, lettersRouter, todayRouter, drawingsRouter);
 app.use('/api', (req, res) => res.status(404).json({ error: 'Nicht gefunden' }));
 
 // the build writes .br and .gz copies of the text assets; hand those out when the browser accepts them

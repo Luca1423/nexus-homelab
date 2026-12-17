@@ -2,10 +2,11 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Upload, FolderPlus, Folder, File, FileText, FileImage, FileVideo, FileAudio, FileArchive, FileCode, FileSpreadsheet, Disc,
-  Download, Pencil, Trash2, ChevronRight, HardDrive, Home, Search, LayoutGrid, List, X, CheckSquare, Eye, ExternalLink,
+  Download, Pencil, Trash2, ChevronRight, Users, Lock, HardDrive, Home, Search, LayoutGrid, List, X, CheckSquare, Eye, ExternalLink,
 } from 'lucide-react';
 import { api, uploadWithProgress } from '../api.js';
 import { Modal, toast } from '../components/ui.jsx';
+import { canEdit } from '../access.js';
 import { bytes, dateTime, relative, pct } from '../format.js';
 
 const pref = {
@@ -28,6 +29,7 @@ const typeOf = (e) => (e.dir ? null : TYPES.find((t) => t[3].test(e.name)) || nu
 const previewable = (e) => ['image', 'video', 'audio', 'pdf', 'code', 'text', 'sheet'].includes(typeOf(e)?.[0]) && !/\.(docx?|odt|xlsx?|ods|rtf)$/i.test(e.name);
 
 function FileIcon({ entry, size = 18 }) {
+  if (entry.shared) return <Users size={size} className="file-ic dir" />;
   if (entry.dir) return <Folder size={size} className="file-ic dir" />;
   const t = typeOf(entry);
   const Icon = t?.[1] || File;
@@ -138,7 +140,7 @@ export default function Files() {
       size: (a, b) => (b.size || 0) - (a.size || 0),
       date: (a, b) => b.mtime - a.mtime,
     }[sort];
-    return list.sort((a, b) => (b.dir - a.dir) || cmp(a, b));
+    return list.sort((a, b) => (Boolean(b.shared) - Boolean(a.shared)) || (b.dir - a.dir) || cmp(a, b));
   }, [entries, query, sort]);
   const previewList = shown.filter((e) => !e.dir && previewable(e));
 
@@ -197,6 +199,17 @@ export default function Files() {
     setSelected(new Set());
     load();
   };
+  // "Gemeinsam" is the folder everybody sees; copying there (or back) leaves the original where it is
+  const inShared = path === 'Gemeinsam' || path.startsWith('Gemeinsam/');
+  const share = async (list) => {
+    let n = 0;
+    for (const e of list) {
+      try { await api.post('/api/files/share', { path: join(e.name) }); n++; } catch (err) { toast(`${e.name}: ${err.message}`, true); }
+    }
+    if (n) toast(`${n === 1 ? `„${list[0].name}“` : `${n} Einträge`} nach ${inShared ? '„Eigene Dateien“' : '„Gemeinsam“'} kopiert`);
+    setSelected(new Set());
+    load();
+  };
   const downloadMany = (list) => {
     // one download per file; browsers may ask once whether multiple downloads are allowed
     list.filter((e) => !e.dir).forEach((e, i) => setTimeout(() => {
@@ -209,9 +222,10 @@ export default function Files() {
     }, i * 400));
   };
 
-  const toggle = (name) => setSelected((s) => { const n = new Set(s); if (n.has(name)) n.delete(name); else n.add(name); return n; });
+  const toggle = (name) => !entries?.find((e) => e.name === name)?.shared && setSelected((s) => { const n = new Set(s); if (n.has(name)) n.delete(name); else n.add(name); return n; });
   const chosen = shown.filter((e) => selected.has(e.name));
-  const allChosen = shown.length > 0 && chosen.length === shown.length;
+  const choosable = shown.filter((e) => !e.shared);
+  const allChosen = choosable.length > 0 && chosen.length === choosable.length;
   const open = (e) => {
     if (e.dir) go(join(e.name));
     else if (previewable(e)) setPreview(e.name);
@@ -224,10 +238,11 @@ export default function Files() {
   const usedDisk = disk ? disk.total - disk.free : 0;
   const previewIndex = previewList.findIndex((e) => e.name === preview);
 
-  const actions = (e) => (
+  const actions = (e) => !e.shared && (
     <div className="btn-group file-actions" onClick={(ev) => ev.stopPropagation()}>
       {!e.dir && previewable(e) && <button className="btn sm icon opt" title="Vorschau" onClick={() => setPreview(e.name)}><Eye size={14} /></button>}
       {!e.dir && <a className="btn sm icon opt" title="Herunterladen" href={downloadUrl(e.name)}><Download size={14} /></a>}
+      {canEdit('files') && <button className="btn sm icon opt" title={inShared ? 'Zu den eigenen Dateien kopieren' : 'Nach „Gemeinsam“ kopieren'} onClick={() => share([e])}>{inShared ? <Lock size={14} /> : <Users size={14} />}</button>}
       <button className="btn sm icon" title="Umbenennen" onClick={() => rename(e)}><Pencil size={14} /></button>
       <button className="btn sm icon danger" title="Löschen" onClick={() => removeMany([e])}><Trash2 size={14} /></button>
     </div>
@@ -313,6 +328,7 @@ export default function Files() {
             <strong>{chosen.length} ausgewählt</strong>
             <div className="spacer" />
             {chosen.some((e) => !e.dir) && <button className="btn sm" onClick={() => downloadMany(chosen)}><Download size={14} /> Herunterladen</button>}
+            {canEdit('files') && <button className="btn sm" onClick={() => share(chosen)}><Users size={14} /> {inShared ? 'Zu den eigenen Dateien' : 'Nach „Gemeinsam“'}</button>}
             <button className="btn sm danger" onClick={() => removeMany(chosen)}><Trash2 size={14} /> Löschen</button>
             <button className="btn sm ghost" onClick={() => setSelected(new Set())}><X size={14} /> Aufheben</button>
           </div>
@@ -353,13 +369,13 @@ export default function Files() {
                 <div key={e.name} className={`files-tile ${selected.has(e.name) ? 'selected' : ''}`} role="button" tabIndex={0}
                   onClick={() => open(e)} onKeyDown={(ev) => ev.key === 'Enter' && open(e)} title={e.name}>
                   <label className="files-check" onClick={(ev) => ev.stopPropagation()}>
-                    <input type="checkbox" checked={selected.has(e.name)} onChange={() => toggle(e.name)} aria-label="Auswählen" />
+                    {!e.shared && <input type="checkbox" checked={selected.has(e.name)} onChange={() => toggle(e.name)} aria-label="Auswählen" />}
                   </label>
                   <div className="files-thumb">
                     {isImg ? <img src={rawUrl(e.name)} alt="" loading="lazy" /> : <FileIcon entry={e} size={40} />}
                   </div>
                   <div className="files-tile-name">{e.name}</div>
-                  <div className="files-tile-meta">{e.dir ? 'Ordner' : bytes(e.size)} · {relative(e.mtime)}</div>
+                  <div className="files-tile-meta">{e.shared ? 'für alle sichtbar' : `${e.dir ? 'Ordner' : bytes(e.size)} · ${relative(e.mtime)}`}</div>
                   {actions(e)}
                 </div>
               );
@@ -371,7 +387,7 @@ export default function Files() {
               <thead>
                 <tr>
                   <th style={{ width: 34 }}>
-                    <input type="checkbox" checked={allChosen} onChange={() => setSelected(allChosen ? new Set() : new Set(shown.map((e) => e.name)))} aria-label="Alle auswählen" />
+                    <input type="checkbox" checked={allChosen} onChange={() => setSelected(allChosen ? new Set() : new Set(choosable.map((e) => e.name)))} aria-label="Alle auswählen" />
                   </th>
                   <th>Name</th><th className="num">Größe</th><th>Geändert</th><th />
                 </tr>
@@ -380,12 +396,13 @@ export default function Files() {
                 {shown.map((e) => (
                   <tr key={e.name} className={`clickable ${selected.has(e.name) ? 'selected' : ''}`} onClick={() => open(e)}>
                     <td onClick={(ev) => ev.stopPropagation()}>
-                      <input type="checkbox" checked={selected.has(e.name)} onChange={() => toggle(e.name)} aria-label="Auswählen" />
+                      {!e.shared && <input type="checkbox" checked={selected.has(e.name)} onChange={() => toggle(e.name)} aria-label="Auswählen" />}
                     </td>
                     <td>
                       <span className="row" style={{ gap: 10 }}>
                         <FileIcon entry={e} />
                         <span className="files-name" style={{ fontWeight: e.dir ? 600 : 450 }}>{e.name}</span>
+                        {e.shared && <span className="faint">für alle sichtbar</span>}
                       </span>
                     </td>
                     <td className="num mono faint">{e.dir ? '' : bytes(e.size)}</td>

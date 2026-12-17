@@ -82,7 +82,7 @@ export default function Login({ setup, offline, onDone }) {
         <div>
           <div className="brand-logo" style={{ width: 42, height: 42, borderRadius: 'calc(11px * var(--round))' }}><NexusLogo size={26} /></div>
           <h1>{setup ? 'Willkommen bei Nexus' : 'Anmelden'}</h1>
-          <div className="muted">{setup ? 'Lege zuerst dein Admin-Konto an.' : 'Melde dich mit deinem Admin-Konto an.'}</div>
+          <div className="muted">{setup ? 'Lege zuerst dein Admin-Konto an.' : 'Melde dich mit deinem Benutzerkonto an.'}</div>
         </div>
         {offline && <div className="error-box">Server nicht erreichbar.</div>}
         <label className="field">Benutzername

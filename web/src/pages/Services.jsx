@@ -445,7 +445,7 @@ export default function Services() {
           <div className="sub">Websites und Dienste, mit Verfügbarkeits-Check jede Minute</div>
         </div>
         <div className="spacer" />
-        {!sorting && all.length > 1 && <button className="btn" onClick={() => setSorting(true)}><ArrowUpDown size={15} /> Reihenfolge</button>}
+        {!sorting && all.length > 1 && <button className="btn edit-only" onClick={() => setSorting(true)}><ArrowUpDown size={15} /> Reihenfolge</button>}
         <button className="btn primary" onClick={() => setEditing({ check_type: 'http', embed: true, notify: true, sort: all.length })}>
           <Plus size={16} /> Dienst
         </button>

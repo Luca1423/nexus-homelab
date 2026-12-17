@@ -1,5 +1,5 @@
 import { Agent, request } from 'undici';
-import { db, getSetting, setSetting } from './db.js';
+import { db, getSetting, personalSchema, perUser, setSetting } from './db.js';
 import { HttpError } from './util.js';
 import * as media from './media.js';
 import { moduleJob } from './modules.js';
@@ -14,23 +14,26 @@ export const JELLYFIN_DEFAULTS = { url: '', publicUrl: '', apiKey: '', userId: '
 const SYNC_EVERY = 10 * 60000;
 const ADD_PER_RUN = 40;
 
-db.exec(`
-CREATE TABLE IF NOT EXISTS jellyfin_items (
-  item_id TEXT PRIMARY KEY,
-  kind TEXT NOT NULL,
-  tmdb_id INTEGER,
-  imdb_id TEXT,
-  tvdb_id TEXT,
-  title TEXT,
-  year INTEGER,
-  played INTEGER DEFAULT 0
-);
-CREATE INDEX IF NOT EXISTS jellyfin_items_tmdb ON jellyfin_items (kind, tmdb_id);
-CREATE TABLE IF NOT EXISTS jellyfin_seen (
-  item_id TEXT PRIMARY KEY,
-  played_at INTEGER NOT NULL
-);
-`);
+personalSchema(() => {
+  db.exec(`
+  CREATE TABLE IF NOT EXISTS jellyfin_items (
+    item_id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    tmdb_id INTEGER,
+    imdb_id TEXT,
+    tvdb_id TEXT,
+    title TEXT,
+    year INTEGER,
+    played INTEGER DEFAULT 0
+  );
+  CREATE INDEX IF NOT EXISTS jellyfin_items_tmdb ON jellyfin_items (kind, tmdb_id);
+  CREATE TABLE IF NOT EXISTS jellyfin_seen (
+    item_id TEXT PRIMARY KEY,
+    played_at INTEGER NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS jellyfin_known (item_id TEXT PRIMARY KEY);
+  `);
+});
 
 const agents = {
   strict: new Agent({ connect: { rejectUnauthorized: true } }),
@@ -92,6 +95,28 @@ export async function testConnection(override) {
   return { server: info?.ServerName, version: info?.Version, users, userId, movies: counts?.MovieCount ?? null, series: counts?.SeriesCount ?? null };
 }
 
+// Somebody without admin rights proves with the Jellyfin password which user is theirs, otherwise everybody could
+// read what the others watch. The password is only used for this and not stored.
+export async function login(username, password) {
+  const c = config();
+  if (!c.url || !c.apiKey) throw new HttpError(400, 'Jellyfin ist noch nicht eingerichtet');
+  const res = await request(`${base(c.url)}/Users/AuthenticateByName`, {
+    method: 'POST',
+    headers: {
+      authorization: 'MediaBrowser Client="Nexus", Device="Nexus-Portal", DeviceId="nexus-portal-login", Version="1.0"',
+      'content-type': 'application/json', accept: 'application/json',
+    },
+    body: JSON.stringify({ Username: String(username || ''), Pw: String(password || '') }),
+    dispatcher: c.verifyTls ? agents.strict : agents.insecure,
+    headersTimeout: 15000,
+    bodyTimeout: 15000,
+  }).catch((e) => { throw new HttpError(502, `Jellyfin nicht erreichbar: ${e.code || e.message}`); });
+  const data = await res.body.json().catch(() => null);
+  if (res.statusCode === 401 || res.statusCode === 403) throw new HttpError(400, 'Jellyfin kennt diesen Benutzernamen oder dieses Passwort nicht');
+  if (res.statusCode >= 400 || !data?.User?.Id) throw new HttpError(502, `Jellyfin-Fehler ${res.statusCode}`);
+  return { id: data.User.Id, name: data.User.Name };
+}
+
 // ---------- reading the library ----------
 
 async function items(type, extra = {}) {
@@ -118,16 +143,21 @@ const pid = (x, key) => {
 const playedAt = (x) => Date.parse(x.UserData?.LastPlayedDate || '') || Date.now();
 
 let serverId = null;
-let state = { syncedAt: null, error: null, running: false, imported: { movies: 0, episodes: 0, added: 0 }, ...getSetting('jellyfin_state', {}) };
-state.running = false;
-state.pushing = false;
-const keep = () => setSetting('jellyfin_state', { syncedAt: state.syncedAt, error: state.error, imported: state.imported, pushed: state.pushed || null, autoPushed: state.autoPushed || null });
-let job = null;
+// every account has an own Jellyfin user, so also an own sync
+const mem = perUser(() => ({
+  state: { syncedAt: null, error: null, imported: { movies: 0, episodes: 0, added: 0 }, ...getSetting('jellyfin_state', {}), running: false, pushing: false },
+  job: null,
+  pushJob: null,
+}));
+const keep = () => {
+  const { state } = mem();
+  setSetting('jellyfin_state', { syncedAt: state.syncedAt, error: state.error, imported: state.imported, pushed: state.pushed || null, autoPushed: state.autoPushed || null });
+};
 
 export function status() {
   const c = config();
   const n = db.prepare("SELECT SUM(kind = 'movie') movies, SUM(kind = 'tv') series, SUM(tmdb_id IS NOT NULL AND EXISTS (SELECT 1 FROM media m WHERE m.kind = jellyfin_items.kind AND m.tmdb_id = jellyfin_items.tmdb_id)) listed FROM jellyfin_items").get();
-  return { configured: isConfigured(c), ...state, movies: n.movies || 0, series: n.series || 0, listed: n.listed || 0 };
+  return { configured: isConfigured(c), ...mem().state, movies: n.movies || 0, series: n.series || 0, listed: n.listed || 0 };
 }
 
 // films and series of the library, matched to TMDB (Jellyfin usually has the TMDB ID; otherwise IMDb/TVDB)
@@ -208,7 +238,7 @@ async function syncNow() {
       db.transaction(() => { for (const x of list) seenSet.run(x.id, x.at); })();
     }
   }
-  state = { ...state, syncedAt: Date.now(), error: null, imported };
+  Object.assign(mem().state, { syncedAt: Date.now(), error: null, imported });
   keep();
   if (imported.movies || imported.episodes || imported.added) {
     console.log(`[jellyfin] übernommen: ${imported.movies} Filme, ${imported.episodes} Folgen, ${imported.added} neu in der Liste`);
@@ -216,9 +246,11 @@ async function syncNow() {
 }
 
 export function sync() {
-  if (!job) {
+  const m = mem();
+  const { state } = m;
+  if (!m.job) {
     state.running = true;
-    job = syncNow()
+    m.job = syncNow()
       .catch((e) => {
         state.error = e.message;
         keep();
@@ -226,10 +258,10 @@ export function sync() {
       })
       .finally(() => {
         state.running = false;
-        job = null;
+        m.job = null;
       });
   }
-  return job;
+  return m.job;
 }
 
 // ---------- what the Filme & Serien tab shows ----------
@@ -303,7 +335,6 @@ export function pushChange(before, after) {
 // Portal history → Jellyfin. By hand ("Gesehenes nach Jellyfin übertragen") for everything; once a day
 // only for films and episodes that are new on the server. Jellyfin items that were already compared are
 // remembered, so something deliberately reset in Jellyfin (to watch it again) is not marked again the next day.
-db.exec('CREATE TABLE IF NOT EXISTS jellyfin_known (item_id TEXT PRIMARY KEY)');
 const knownHas = db.prepare('SELECT 1 FROM jellyfin_known WHERE item_id = ?');
 const knownAdd = db.prepare('INSERT OR IGNORE INTO jellyfin_known (item_id) VALUES (?)');
 const remember = (ids) => db.transaction(() => { for (const id of ids) knownAdd.run(id); })();
@@ -340,12 +371,13 @@ async function pushHistory({ onlyNew }) {
   return { ...result, baseline };
 }
 
-let pushJob = null;
 export function pushAll() {
-  if (pushJob) return { running: true };
+  const m = mem();
+  const { state } = m;
+  if (m.pushJob) return { running: true };
   const c = config();
   if (!isConfigured(c)) throw new HttpError(400, 'Jellyfin ist noch nicht eingerichtet');
-  pushJob = pushHistory({ onlyNew: false })
+  m.pushJob = pushHistory({ onlyNew: false })
     .then(async (result) => {
       console.log(`[jellyfin] nach Jellyfin übertragen: ${result.movies} Filme, ${result.episodes} Folgen`);
       state.pushed = { movies: result.movies, episodes: result.episodes, at: Date.now() };
@@ -353,7 +385,7 @@ export function pushAll() {
       await readLibrary();
     })
     .catch((e) => { state.error = e.message; console.error('Jellyfin übertragen:', e.message); })
-    .finally(() => { pushJob = null; state.pushing = false; });
+    .finally(() => { m.pushJob = null; state.pushing = false; });
   state.pushing = true;
   return { running: true };
 }
@@ -361,11 +393,13 @@ export function pushAll() {
 const DAY = 24 * 3600000;
 async function dailyPush() {
   const c = config();
-  if (!isConfigured(c) || !c.pushWatched || pushJob || Date.now() - (state.autoPushed?.at || 0) < DAY) return;
-  pushJob = pushHistory({ onlyNew: true });
+  const m = mem();
+  const { state } = m;
+  if (!isConfigured(c) || !c.pushWatched || m.pushJob || Date.now() - (state.autoPushed?.at || 0) < DAY) return;
+  m.pushJob = pushHistory({ onlyNew: true });
   state.pushing = true;
   try {
-    const r = await pushJob;
+    const r = await m.pushJob;
     state.autoPushed = { movies: r.movies, episodes: r.episodes, at: Date.now() };
     keep();
     if (r.movies || r.episodes) console.log(`[jellyfin] neu auf dem Server, nachgetragen: ${r.movies} Filme, ${r.episodes} Folgen`);
@@ -373,14 +407,14 @@ async function dailyPush() {
   } catch (e) {
     console.error('Jellyfin nachtragen:', e.message);
   } finally {
-    pushJob = null;
+    m.pushJob = null;
     state.pushing = false;
   }
 }
 
 export function startJellyfin() {
   // the daily pass right after a sync, so the library it compares against is current
-  const run = moduleJob('media', () => { if (isConfigured()) sync().then(dailyPush).catch((e) => console.error(e)); });
+  const run = moduleJob('media', () => (isConfigured() ? sync().then(dailyPush).catch((e) => console.error(e)) : undefined), { perUser: true });
   setTimeout(run, 90000);
   setInterval(run, SYNC_EVERY);
 }

@@ -22,6 +22,7 @@ import TravelTodayWidget from '../components/TravelToday.jsx';
 import { TodayWidget, JournalWidget, WishlistWidget, LettersWidget, ClusterWidget } from '../components/LifeWidgets.jsx';
 import { bytes, pct, pctText, relative, date, daysUntil } from '../format.js';
 import { moduleOn, urlOn, useModulesOff } from '../modules.js';
+import { isAdmin } from '../access.js';
 
 const ALERT_ICON = { ok: CheckCircle2, warning: AlertTriangle, error: XCircle };
 
@@ -83,10 +84,10 @@ const WIDGETS = [
 const WIDGET = Object.fromEntries(WIDGETS.map((w) => [w.id, w]));
 // cards that belong to a tab disappear with it (Einstellungen → Module); the saved layout keeps their place
 const WIDGET_TAB = {
-  today: 'planner', planner: 'planner', food: 'food', journal: 'journal', finance: 'finance', wishlist: 'wishlist', letters: 'docs', travel: 'travel',
+  today: 'planner', planner: 'planner', food: 'food', journal: 'journal', finance: 'finance', wishlist: 'wishlist', letters: 'letters', travel: 'travel',
   watching: 'media', 'games-playing': 'games', 'now-playing': 'music', photos: 'photos', immich: 'photos',
   cluster: 'proxmox', guests: 'proxmox', storage: 'proxmox', updates: 'proxmox', 'top-guests': 'proxmox',
-  launch: 'services', uptime: 'services', certs: 'services', network: 'network', traffic: 'network', 'recent-docs': 'docs', 'inventory-value': 'inventory',
+  launch: 'services', uptime: 'services', certs: 'services', network: 'network', traffic: 'network', 'recent-docs': 'docs', 'inventory-value': 'inventory', internet: 'network', ping: 'network', ha: 'homeassistant',
 };
 const widgetOn = (id) => !WIDGET_TAB[id] || moduleOn(WIDGET_TAB[id]);
 // a fresh dashboard: the day first, then media, then the homelab
@@ -266,7 +267,7 @@ const GROUP_TONE = { Alltag: 'green', Medien: 'violet', Homelab: 'blue', Allgeme
 // the homelab in one ruled strip under the greeting: each figure links to its page, a problem turns its figure red
 function StatusStrip({ items }) {
   return (
-    <div className="dash-strip" role="list">
+    <div className={`dash-strip ${items.length < 6 ? 'few' : ''}`} role="list">
       {items.map((it) => (
         <Link key={it.label} to={it.to} role="listitem" className={`dash-strip-item ${it.bad ? 'bad' : ''} ${it.warn ? 'warn' : ''}`}>
           <span className="dash-strip-label">{it.label}</span>
@@ -446,9 +447,9 @@ export default function Dashboard() {
   };
 
   const clearAlerts = async () => {
-    if (!window.confirm('Alle Meldungen löschen?')) return;
-    await api.del('/api/alerts');
-    setData((d) => ({ ...d, alerts: [] }));
+    if (!window.confirm(isAdmin() ? 'Alle Meldungen löschen?' : 'Deine eigenen Meldungen löschen? Meldungen aus dem Homelab kann nur ein Admin löschen.')) return;
+    await api.del('/api/alerts').catch((e) => toast(e.message, true));
+    api.get('/api/dashboard').then(setData).catch(() => {});
   };
 
   const guests = pve?.guests.filter((g) => !g.template) || [];
@@ -473,7 +474,7 @@ export default function Dashboard() {
     ...(pve?.health?.no_backup ? [{ text: `${pve.health.no_backup} ohne aktuelles Backup`, to: '/proxmox?tab=backups' }] : []),
     ...(pve?.health?.failed ? [{ text: `${pve.health.failed} Backup${pve.health.failed > 1 ? 's' : ''} fehlgeschlagen`, to: '/proxmox?tab=backups' }] : []),
     ...(pve?.health?.disks || []).map((d) => ({ text: `${d.name}: ${d.text}`, to: `/proxmox?tab=hardware&node=${encodeURIComponent(d.node)}` })),
-    ...(pveError && pveError.code !== 'not_configured' && moduleOn('proxmox') ? [{ text: 'Proxmox nicht erreichbar', to: '/settings/proxmox' }] : []),
+    ...(pveError && pveError.code !== 'not_configured' && moduleOn('proxmox') ? [{ text: 'Proxmox nicht erreichbar', to: isAdmin() ? '/settings/proxmox' : '/proxmox' }] : []),
   ].filter((p) => urlOn(p.to));
 
   const alertCount = data?.alerts?.length ?? 0;
@@ -690,7 +691,8 @@ export default function Dashboard() {
         </div>
       ) : (
         <>
-          <StatusStrip items={strip} />
+          {/* the number of alerts alone is no status of a homelab */}
+          {strip.length > 1 && <StatusStrip items={strip} />}
           {problems.length > 0 && (
             <div className="dash-problems">
               {problems.map((p, i) => (

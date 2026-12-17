@@ -38,7 +38,7 @@ todayRouter.get('/dashboard/today', (req, res) => {
   const on = (d) => items.filter((i) => i.date === d);
 
   const tasksToday = on(today).filter((i) => i.kind === 'task');
-  const overdue = safe(() => db.prepare('SELECT COUNT(*) AS n FROM tasks WHERE done_at IS NULL AND parent_id IS NULL AND due_date < ?').get(today).n, 0);
+  const overdue = off.has('planner') ? 0 : safe(() => db.prepare('SELECT COUNT(*) AS n FROM tasks WHERE done_at IS NULL AND parent_id IS NULL AND due_date < ?').get(today).n, 0);
   const events = on(today).filter((i) => i.kind === 'event').map((e) => ({ title: e.title, time: e.time || null, url: e.url || '/planner' }));
   const waste = items.filter((i) => i.source === 'waste').map((w) => ({ title: w.title, color: w.color, date: w.date, done: !!w.done }));
   const holiday = on(today).find((i) => i.source === 'holidays')?.title || null;
@@ -47,7 +47,7 @@ todayRouter.get('/dashboard/today', (req, res) => {
     LEFT JOIN recipes r ON r.id = p.recipe_id WHERE p.date = ?`).all(today), [])
     .sort((a, b) => (MEAL_ORDER[a.meal] ?? 9) - (MEAL_ORDER[b.meal] ?? 9))
     .map((m) => ({ meal: m.meal, label: m.label, cooked: !!m.cooked_at }));
-  const shopping = safe(() => db.prepare("SELECT COUNT(*) AS n FROM shopping_items i JOIN task_lists l ON l.id = i.list_id WHERE l.kind = 'shopping' AND i.checked_at IS NULL").get().n, null);
+  const shopping = safe(() => db.prepare("SELECT COUNT(*) AS n FROM shopping_items WHERE checked_at IS NULL").get().n, null);
 
 
   // deadlines from letters and warranties within two weeks
@@ -75,7 +75,7 @@ todayRouter.get('/dashboard/today', (req, res) => {
   const wishes = safe(() => db.prepare("SELECT COUNT(*) AS n FROM wishes WHERE status = 'open' AND target_price IS NOT NULL AND price IS NOT NULL AND price <= target_price").get().n, 0);
 
   // the day as a list for the dashboard's agenda: tasks, events and layers (waste, birthdays …) of today and tomorrow
-  const overdueList = safe(() => db.prepare('SELECT id, title, due_date FROM tasks WHERE done_at IS NULL AND parent_id IS NULL AND due_date < ? ORDER BY due_date LIMIT 5').all(today), [])
+  const overdueList = (off.has('planner') ? [] : safe(() => db.prepare('SELECT id, title, due_date FROM tasks WHERE done_at IS NULL AND parent_id IS NULL AND due_date < ? ORDER BY due_date LIMIT 5').all(today), []))
     .map((t) => ({ title: t.title, days: daysBetween(t.due_date, today), url: `/planner/tasks?task=${t.id}` }));
   const line = (i) => ({
     id: i.kind === 'task' ? i.id : null, repeat: !!i.repeat, logged: !!i.logged, date: i.date, kind: i.kind, source: i.source || null, title: i.title, sub: i.sub || null, time: i.time || null,

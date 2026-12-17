@@ -1,5 +1,5 @@
 import express from 'express';
-import { db } from '../db.js';
+import { db, personalSchema } from '../db.js';
 import { HttpError, ah, isDate } from '../util.js';
 import { bookExpense } from './finance.js';
 
@@ -7,34 +7,36 @@ import { bookExpense } from './finance.js';
 // (switched on per day) with times and its own text, which can be exported on its own.
 // Switching work off only hides the section; its text stays so switching it back on restores it.
 
-db.exec(`
-CREATE TABLE IF NOT EXISTS journal_entries (
-  date TEXT PRIMARY KEY,
-  title TEXT,
-  mood INTEGER,
-  content TEXT,
-  work INTEGER DEFAULT 0,
-  work_content TEXT,
-  work_start TEXT,
-  work_end TEXT,
-  work_break INTEGER,
-  created_at INTEGER,
-  updated_at INTEGER
-);
-CREATE TABLE IF NOT EXISTS journal_meals (
-  id INTEGER PRIMARY KEY,
-  date TEXT NOT NULL,
-  sort INTEGER DEFAULT 0,
-  meal TEXT NOT NULL DEFAULT 'lunch',
-  title TEXT,
-  place TEXT,
-  source TEXT DEFAULT 'home',
-  cost REAL,
-  fin_tx_id INTEGER REFERENCES fin_transactions(id) ON DELETE SET NULL,
-  created_at INTEGER
-);
-CREATE INDEX IF NOT EXISTS idx_journal_meals ON journal_meals(date, sort);
-`);
+personalSchema(() => {
+  db.exec(`
+  CREATE TABLE IF NOT EXISTS journal_entries (
+    date TEXT PRIMARY KEY,
+    title TEXT,
+    mood INTEGER,
+    content TEXT,
+    work INTEGER DEFAULT 0,
+    work_content TEXT,
+    work_start TEXT,
+    work_end TEXT,
+    work_break INTEGER,
+    created_at INTEGER,
+    updated_at INTEGER
+  );
+  CREATE TABLE IF NOT EXISTS journal_meals (
+    id INTEGER PRIMARY KEY,
+    date TEXT NOT NULL,
+    sort INTEGER DEFAULT 0,
+    meal TEXT NOT NULL DEFAULT 'lunch',
+    title TEXT,
+    place TEXT,
+    source TEXT DEFAULT 'home',
+    cost REAL,
+    fin_tx_id INTEGER REFERENCES fin_transactions(id) ON DELETE SET NULL,
+    created_at INTEGER
+  );
+  CREATE INDEX IF NOT EXISTS idx_journal_meals ON journal_meals(date, sort);
+  `);
+});
 
 // ---------- meals, coupled with Finanzen ----------
 // A meal with a cost can become an expense in fin_transactions (fin_tx_id). The booking is the

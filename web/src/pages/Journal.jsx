@@ -5,6 +5,7 @@ import {
   Flame, Clock, X, Plus, EyeOff, BookOpen, History, Coffee, Sandwich, UtensilsCrossed, Cookie, CupSoda, Utensils, Wallet, ArrowUpRight,
 } from 'lucide-react';
 import { api, downloadBlob } from '../api.js';
+import { canEdit } from '../access.js';
 import Editor from '../components/Editor.jsx';
 import { Modal, toast } from '../components/ui.jsx';
 import { money, relative } from '../format.js';
@@ -571,7 +572,7 @@ function EntryEditor({ date, onSaved, onExport, lastYear }) {
         <input className="jr-title" value={entry.title || ''} onChange={(e) => change({ title: e.target.value })} placeholder="Ein Titel für diesen Tag …" aria-label="Titel" />
 
         <div className="jr-write">
-          <Editor key={`${date}-day`} minimal content={entry.content} onChange={(html) => change({ content: html })}
+          <Editor key={`${date}-day`} minimal readOnly={!canEdit('journal')} content={entry.content} onChange={(html) => change({ content: html })}
             placeholder="Was war heute? Erlebnisse, Gedanken, Begegnungen …" />
         </div>
 
@@ -607,13 +608,13 @@ function EntryEditor({ date, onSaved, onExport, lastYear }) {
             <button className="btn sm ghost icon" onClick={() => change({ work: false }, 300)} title="Arbeit für diesen Tag ausblenden (Text bleibt erhalten)" aria-label="Arbeit ausblenden"><EyeOff size={15} /></button>
           </header>
           <div className="jr-write jr-write-work">
-            <Editor key={`${date}-work`} minimal content={entry.work_content} onChange={(html) => change({ work_content: html })}
+            <Editor key={`${date}-work`} minimal readOnly={!canEdit('journal')} content={entry.work_content} onChange={(html) => change({ work_content: html })}
               placeholder="Was lief bei der Arbeit? Aufgaben, Termine, Ergebnisse …" />
           </div>
         </section>
       )}
 
-      {(!showFood || !entry.work) && (
+      {(!showFood || !entry.work) && canEdit('journal') && (
         <div className="jr-adds">
           {!showFood && (
             <button className="jr-add jr-add-food" onClick={() => setFoodOpen(true)}>

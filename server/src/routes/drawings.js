@@ -2,28 +2,27 @@ import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
 import multer from 'multer';
-import { db, DATA_DIR } from '../db.js';
+import { db, keepUser, personalSchema, userDir } from '../db.js';
 import { HttpError, ah, text } from '../util.js';
 
 // Zeichnen: drawings made of layers. The layer list (names, order, opacity, blend mode, image transforms)
-// is JSON in the table. A paint layer is a base bitmap data/drawings/<id>/<layer>.png plus its strokes and
+// is JSON in the table. A paint layer is a base bitmap drawings/<id>/<layer>.png plus its strokes and
 // fills in <layer>.json (kept apart so the stroke eraser can remove one whole stroke); image layers point at
 // an uploaded picture (/api/images/…). The client only sends the paint layers that changed since the last save.
 
-const DRAW_DIR = path.join(DATA_DIR, 'drawings');
-fs.mkdirSync(DRAW_DIR, { recursive: true });
-
-db.exec(`
-CREATE TABLE IF NOT EXISTS drawings (
-  id INTEGER PRIMARY KEY,
-  title TEXT NOT NULL,
-  width INTEGER NOT NULL,
-  height INTEGER NOT NULL,
-  doc TEXT NOT NULL,
-  created_at INTEGER,
-  updated_at INTEGER
-);
-`);
+personalSchema(() => {
+  db.exec(`
+  CREATE TABLE IF NOT EXISTS drawings (
+    id INTEGER PRIMARY KEY,
+    title TEXT NOT NULL,
+    width INTEGER NOT NULL,
+    height INTEGER NOT NULL,
+    doc TEXT NOT NULL,
+    created_at INTEGER,
+    updated_at INTEGER
+  );
+  `);
+});
 
 export const drawingsRouter = express.Router();
 
@@ -34,7 +33,7 @@ const IMAGE_SRC = /^\/api\/images\/[a-f0-9]{24}\.(png|jpg|gif|webp|svg)$/;
 const BLENDS = ['normal', 'multiply', 'screen', 'overlay', 'darken', 'lighten'];
 const COLOR = /^#[0-9a-f]{6}$/i;
 
-const dirOf = (id) => path.join(DRAW_DIR, String(id));
+const dirOf = (id) => path.join(userDir('drawings'), String(id));
 const num = (v, min, max, d = 0) => {
   const n = Number(v);
   return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : d;
@@ -142,9 +141,9 @@ drawingsRouter.patch('/drawings/:id', (req, res) => {
 });
 
 // multipart: `doc` (JSON), optional `title`, files `layer_<id>` (PNG), `ops_<id>` (JSON list) and `thumb` (PNG)
-const saveUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 60 * 1024 * 1024, files: MAX_LAYERS * 2 + 1, fieldSize: 2 * 1024 * 1024 } });
+const saveUpload = keepUser(multer({ storage: multer.memoryStorage(), limits: { fileSize: 60 * 1024 * 1024, files: MAX_LAYERS * 2 + 1, fieldSize: 2 * 1024 * 1024 } }).any());
 
-drawingsRouter.put('/drawings/:id', saveUpload.any(), (req, res) => {
+drawingsRouter.put('/drawings/:id', saveUpload, (req, res) => {
   const row = getRow(req.params.id);
   let raw;
   try { raw = JSON.parse(req.body?.doc || ''); } catch { throw new HttpError(400, 'Ungültige Zeichnung'); }

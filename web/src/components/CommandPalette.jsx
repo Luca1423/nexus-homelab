@@ -4,15 +4,17 @@ import { Search, CornerDownLeft, ArrowUp, ArrowDown, X } from 'lucide-react';
 import { api } from '../api.js';
 import { TYPE_META } from './Related.jsx';
 import { moduleOn, urlOn } from '../modules.js';
+import { isAdmin } from '../access.js';
 
 const PAGES = [
   ['Dashboard', '/'], ['Planer', '/planner'], ['Planer: Monat', '/planner/month'], ['Aufgaben', '/planner/tasks'], ['Neue Aufgabe', '/planner?add=1'], ['Essen: Wochenplan', '/food'], ['Rezepte', '/food/recipes'], ['Rezept aus Link', '/food/recipes?import=1'], ['Einkaufsliste', '/food/list'], ['Wunschliste', '/wishlist'], ['Zeichnen', '/draw'], ['Wunsch aus Link', '/wishlist?add=1'], ['Proxmox', '/proxmox'], ['Dienste', '/services'], ['Fotos', '/photos'], ['Filme & Serien', '/media'], ['Spiele', '/games'], ['Steam-Bibliothek', '/games?import=1'], ['Finanzen', '/finance'], ['Ausgaben', '/finance/transactions'], ['Reisen', '/travel'], ['Tagebuch', '/journal'], ['Tagebuch: Heute', '/journal/today'], ['Serverschrank', '/rack'],
   ['Dokumente', '/docs'], ['Briefe', '/docs/briefe'], ['Brief scannen', '/docs/briefe?scan=1'], ['Netzwerk', '/network'], ['Neu im Netz', '/network?tab=new'], ['Inventar', '/inventory'], ['Dateien', '/files'], ['Einstellungen', '/settings'],
-  ['Sicherheit & Zwei-Faktor', '/settings/security'], ['Proxmox-Verbindung', '/settings/proxmox'], ['Home Assistant', '/settings/homeassistant'], ['Immich', '/settings/immich'], ['TMDB & IMDb', '/settings/media'], ['IGDB & Steam', '/settings/games'], ['Meldungen', '/settings/alerts'], ['E-Mail (SMTP)', '/settings/email'], ['Push (ntfy)', '/settings/push'], ['Backup', '/settings/backup'], ['Module ein- und ausschalten', '/settings/modules'],
+  ['Sicherheit & Zwei-Faktor', '/settings/security'], ['Proxmox-Verbindung', '/settings/proxmox'], ['Home Assistant', '/settings/homeassistant'], ['Immich', '/settings/immich'], ['TMDB & IMDb', '/settings/media'], ['IGDB & Steam', '/settings/games'], ['Meldungen', '/settings/alerts'], ['E-Mail (SMTP)', '/settings/email'], ['Push (ntfy)', '/settings/push'], ['Backup', '/settings/backup'], ['Module ein- und ausschalten', '/settings/modules'], ['Benutzer & Rechte', '/settings/users'],
 ];
 // pages of the settings that belong to a module
 const SETTINGS_OF = { '/settings/proxmox': 'proxmox', '/settings/immich': 'photos', '/settings/media': 'media', '/settings/games': 'games' };
-const pageOn = (url) => urlOn(url) && (!SETTINGS_OF[url] || moduleOn(SETTINGS_OF[url]));
+const ADMIN_PAGES = new Set(['proxmox', 'homeassistant', 'immich', 'backup', 'modules', 'users', 'updates'].map((id) => `/settings/${id}`));
+const pageOn = (url) => (isAdmin() || !ADMIN_PAGES.has(url)) && urlOn(url) && (!SETTINGS_OF[url] || moduleOn(SETTINGS_OF[url]));
 
 function highlight(text, q) {
   if (!q || !text) return text;

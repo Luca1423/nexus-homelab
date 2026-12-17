@@ -9,6 +9,7 @@ import {
   Wallet, Eye, EyeOff, Gamepad2,
 } from 'lucide-react';
 import { api } from '../api.js';
+import { canEdit } from '../access.js';
 import { Modal, toast, usePoll } from './ui.jsx';
 import { PingTool } from './NetDevices.jsx';
 import { bits } from './NetMonitor.jsx';
@@ -498,7 +499,7 @@ export function HaWidget() {
   return (
     <div className="card">
       <CardHead icon={House} title="Home Assistant">
-        {data?.connected && (
+        {data?.connected && canEdit('homeassistant') && (
           <button className="btn sm icon ghost" onClick={() => setPicking(true)} aria-label="Entitäten wählen" title="Entitäten wählen"><Settings2 size={15} /></button>
         )}
       </CardHead>
@@ -509,7 +510,7 @@ export function HaWidget() {
       ) : !data.entities.length ? (
         <div className="empty">
           Noch keine Entitäten ausgewählt.
-          <div style={{ marginTop: 10 }}><button className="btn primary" onClick={() => setPicking(true)}><Settings2 size={15} /> Entitäten wählen</button></div>
+          {canEdit('homeassistant') && <div style={{ marginTop: 10 }}><button className="btn primary" onClick={() => setPicking(true)}><Settings2 size={15} /> Entitäten wählen</button></div>}
         </div>
       ) : (
         <div className="ha-grid">
@@ -522,7 +523,7 @@ export function HaWidget() {
                 {e.toggle && !e.missing && (
                   <button className={`switch ${e.state === 'on' ? 'on' : ''} ${pending[e.entity_id] ? 'pending' : ''}`} role="switch"
                     aria-checked={e.state === 'on'} aria-label={`${e.name} schalten`}
-                    disabled={!!pending[e.entity_id] || e.state === 'unavailable'} onClick={() => toggle(raw)}><i /></button>
+                    disabled={!canEdit('homeassistant') || !!pending[e.entity_id] || e.state === 'unavailable'} onClick={() => toggle(raw)}><i /></button>
                 )}
               </div>
             );
@@ -1023,7 +1024,7 @@ export function FinanceWidget({ size }) {
         <button className="btn sm icon ghost" onClick={toggle} title={hidden ? 'Beträge zeigen' : 'Beträge verbergen'} aria-label={hidden ? 'Beträge zeigen' : 'Beträge verbergen'}>
           {hidden ? <EyeOff size={15} /> : <Eye size={15} />}
         </button>
-        <button className="btn sm icon ghost" onClick={() => navigate('/finance/transactions?add=1')} title="Ausgabe erfassen" aria-label="Ausgabe erfassen"><Plus size={16} /></button>
+        {canEdit('finance') && <button className="btn sm icon ghost" onClick={() => navigate('/finance/transactions?add=1')} title="Ausgabe erfassen" aria-label="Ausgabe erfassen"><Plus size={16} /></button>}
       </CardHead>
       {!f ? <Loading /> : f.error ? <div className="empty">{f.error}</div> : !f.total ? (
         <div className="empty">Noch keine Ausgaben erfasst. <Link to="/finance/transactions?add=1">Erste Ausgabe eintragen</Link></div>

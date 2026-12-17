@@ -2,7 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import express from 'express';
 import multer from 'multer';
-import { db, DATA_DIR, FILES_DIR, getSetting, setSetting, ALERT_DEFAULTS } from '../db.js';
+import { addColumn, db, filesRoot, getSetting, keepUser, personalAlert, personalSchema, setSetting, userDir, ALERT_DEFAULTS } from '../db.js';
+import { can } from '../access.js';
 import { HttpError, ah, isDate, isoDay, text, optDate } from '../util.js';
 import { sendNtfy } from '../ntfy.js';
 import { sendMail } from '../mailer.js';
@@ -17,124 +18,127 @@ import { moduleJob } from '../modules.js';
 // Travel planning: trips with a day-by-day plan (places and activities), bookings (stays and transport),
 // a packing list and costs. Dates are ISO strings (YYYY-MM-DD), times HH:MM, amounts in euros.
 
-db.exec(`
-CREATE TABLE IF NOT EXISTS trips (
-  id INTEGER PRIMARY KEY,
-  title TEXT NOT NULL,
-  destination TEXT,
-  start_date TEXT NOT NULL,
-  end_date TEXT NOT NULL,
-  color TEXT,
-  budget REAL,
-  notes TEXT,
-  lat REAL,
-  lng REAL,
-  created_at INTEGER
-);
-CREATE TABLE IF NOT EXISTS trip_items (
-  id INTEGER PRIMARY KEY,
-  trip_id INTEGER NOT NULL REFERENCES trips(id) ON DELETE CASCADE,
-  day TEXT,
-  sort INTEGER DEFAULT 0,
-  time TEXT,
-  kind TEXT DEFAULT 'sight',
-  title TEXT NOT NULL,
-  address TEXT,
-  lat REAL,
-  lng REAL,
-  cost REAL,
-  url TEXT,
-  notes TEXT,
-  done INTEGER DEFAULT 0
-);
-CREATE INDEX IF NOT EXISTS idx_trip_items ON trip_items(trip_id, day, sort);
-CREATE TABLE IF NOT EXISTS trip_bookings (
-  id INTEGER PRIMARY KEY,
-  trip_id INTEGER NOT NULL REFERENCES trips(id) ON DELETE CASCADE,
-  kind TEXT NOT NULL DEFAULT 'stay',
-  title TEXT NOT NULL,
-  start_date TEXT,
-  start_time TEXT,
-  end_date TEXT,
-  end_time TEXT,
-  from_place TEXT,
-  to_place TEXT,
-  address TEXT,
-  lat REAL,
-  lng REAL,
-  booking_ref TEXT,
-  cost REAL,
-  paid INTEGER DEFAULT 0,
-  url TEXT,
-  notes TEXT,
-  file TEXT
-);
-CREATE INDEX IF NOT EXISTS idx_trip_bookings ON trip_bookings(trip_id, start_date);
-CREATE TABLE IF NOT EXISTS trip_packing (
-  id INTEGER PRIMARY KEY,
-  trip_id INTEGER NOT NULL REFERENCES trips(id) ON DELETE CASCADE,
-  category TEXT,
-  title TEXT NOT NULL,
-  checked INTEGER DEFAULT 0,
-  sort INTEGER DEFAULT 0
-);
-CREATE INDEX IF NOT EXISTS idx_trip_packing ON trip_packing(trip_id, sort);
-`);
+personalSchema(() => {
+  db.exec(`
+  CREATE TABLE IF NOT EXISTS trips (
+    id INTEGER PRIMARY KEY,
+    title TEXT NOT NULL,
+    destination TEXT,
+    start_date TEXT NOT NULL,
+    end_date TEXT NOT NULL,
+    color TEXT,
+    budget REAL,
+    notes TEXT,
+    lat REAL,
+    lng REAL,
+    created_at INTEGER
+  );
+  CREATE TABLE IF NOT EXISTS trip_items (
+    id INTEGER PRIMARY KEY,
+    trip_id INTEGER NOT NULL REFERENCES trips(id) ON DELETE CASCADE,
+    day TEXT,
+    sort INTEGER DEFAULT 0,
+    time TEXT,
+    kind TEXT DEFAULT 'sight',
+    title TEXT NOT NULL,
+    address TEXT,
+    lat REAL,
+    lng REAL,
+    cost REAL,
+    url TEXT,
+    notes TEXT,
+    done INTEGER DEFAULT 0
+  );
+  CREATE INDEX IF NOT EXISTS idx_trip_items ON trip_items(trip_id, day, sort);
+  CREATE TABLE IF NOT EXISTS trip_bookings (
+    id INTEGER PRIMARY KEY,
+    trip_id INTEGER NOT NULL REFERENCES trips(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL DEFAULT 'stay',
+    title TEXT NOT NULL,
+    start_date TEXT,
+    start_time TEXT,
+    end_date TEXT,
+    end_time TEXT,
+    from_place TEXT,
+    to_place TEXT,
+    address TEXT,
+    lat REAL,
+    lng REAL,
+    booking_ref TEXT,
+    cost REAL,
+    paid INTEGER DEFAULT 0,
+    url TEXT,
+    notes TEXT,
+    file TEXT
+  );
+  CREATE INDEX IF NOT EXISTS idx_trip_bookings ON trip_bookings(trip_id, start_date);
+  CREATE TABLE IF NOT EXISTS trip_packing (
+    id INTEGER PRIMARY KEY,
+    trip_id INTEGER NOT NULL REFERENCES trips(id) ON DELETE CASCADE,
+    category TEXT,
+    title TEXT NOT NULL,
+    checked INTEGER DEFAULT 0,
+    sort INTEGER DEFAULT 0
+  );
+  CREATE INDEX IF NOT EXISTS idx_trip_packing ON trip_packing(trip_id, sort);
+  `);
 
-// added later: cover photo from Immich, and the booking in Finanzen a cost was transferred to
-function addColumn(table, column, type) {
-  if (!db.prepare(`PRAGMA table_info(${table})`).all().some((c) => c.name === column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
+  // added later: cover photo from Immich, and the booking in Finanzen a cost was transferred to
+  addColumn('trips', 'cover', 'TEXT');
+  // a cover photo from the internet (Openverse) is stored here instead; cover_credit is JSON with author, license and link
+  addColumn('trips', 'cover_file', 'TEXT');
+  addColumn('trips', 'cover_credit', 'TEXT');
+  // country of the destination for the packing tips, found once per destination (country_key = what it was looked up from)
+  addColumn('trips', 'country_code', 'TEXT');
+  addColumn('trips', 'country_key', 'TEXT');
+  addColumn('trips', 'country_lat', 'REAL');
+  addColumn('trips', 'country_lng', 'REAL');
+  addColumn('trip_items', 'fin_tx_id', 'INTEGER REFERENCES fin_transactions(id) ON DELETE SET NULL');
+  addColumn('trip_bookings', 'fin_tx_id', 'INTEGER REFERENCES fin_transactions(id) ON DELETE SET NULL');
+  addColumn('trip_bookings', 'airtrail_id', 'INTEGER'); // flight in AirTrail this booking was logged as
+  // packing items: 0 = already owned, 1 = still to buy, 2 = bought for this trip; price in euros (estimate or paid)
+  addColumn('trip_packing', 'buy', 'INTEGER DEFAULT 0');
+  addColumn('trip_packing', 'price', 'REAL');
+  addColumn('trip_packing', 'fin_tx_id', 'INTEGER REFERENCES fin_transactions(id) ON DELETE SET NULL');
+  // money spent during the trip, possibly in another currency; eur is what counts (amount × rate)
+  db.exec(`
+  CREATE TABLE IF NOT EXISTS trip_expenses (
+    id INTEGER PRIMARY KEY,
+    trip_id INTEGER NOT NULL REFERENCES trips(id) ON DELETE CASCADE,
+    date TEXT NOT NULL,
+    title TEXT NOT NULL,
+    category TEXT,
+    amount REAL NOT NULL,
+    currency TEXT NOT NULL DEFAULT 'EUR',
+    rate REAL NOT NULL DEFAULT 1,
+    eur REAL NOT NULL,
+    fin_tx_id INTEGER REFERENCES fin_transactions(id) ON DELETE SET NULL,
+    created_at INTEGER
+  );
+  CREATE INDEX IF NOT EXISTS idx_trip_expenses ON trip_expenses(trip_id, date);
+  `);
+
+  // files attached to a plan item (booking confirmations, tickets, QR codes); file = path below Dateien
+  db.exec(`
+  CREATE TABLE IF NOT EXISTS trip_item_files (
+    id INTEGER PRIMARY KEY,
+    item_id INTEGER NOT NULL REFERENCES trip_items(id) ON DELETE CASCADE,
+    file TEXT NOT NULL,
+    created_at INTEGER
+  );
+  CREATE INDEX IF NOT EXISTS idx_trip_item_files ON trip_item_files(item_id);
+  `);
+});
+
+function coversDir() {
+  const dir = userDir('travel-covers');
+  fs.mkdirSync(dir, { recursive: true });
+  return dir;
 }
-addColumn('trips', 'cover', 'TEXT');
-// a cover photo from the internet (Openverse) is stored here instead; cover_credit is JSON with author, license and link
-addColumn('trips', 'cover_file', 'TEXT');
-addColumn('trips', 'cover_credit', 'TEXT');
-// country of the destination for the packing tips, found once per destination (country_key = what it was looked up from)
-addColumn('trips', 'country_code', 'TEXT');
-addColumn('trips', 'country_key', 'TEXT');
-addColumn('trips', 'country_lat', 'REAL');
-addColumn('trips', 'country_lng', 'REAL');
-const COVERS_DIR = path.join(DATA_DIR, 'travel-covers');
-fs.mkdirSync(COVERS_DIR, { recursive: true });
 const COVER_FILE = /^trip-\d+-[0-9a-f]{1,32}\.(jpg|png|webp)$/;
 function removeCoverFile(name) {
-  if (name && COVER_FILE.test(name)) fs.rm(path.join(COVERS_DIR, name), { force: true }, () => {});
+  if (name && COVER_FILE.test(name)) fs.rm(path.join(coversDir(), name), { force: true }, () => {});
 }
-addColumn('trip_items', 'fin_tx_id', 'INTEGER REFERENCES fin_transactions(id) ON DELETE SET NULL');
-addColumn('trip_bookings', 'fin_tx_id', 'INTEGER REFERENCES fin_transactions(id) ON DELETE SET NULL');
-addColumn('trip_bookings', 'airtrail_id', 'INTEGER'); // flight in AirTrail this booking was logged as
-// packing items: 0 = already owned, 1 = still to buy, 2 = bought for this trip; price in euros (estimate or paid)
-addColumn('trip_packing', 'buy', 'INTEGER DEFAULT 0');
-addColumn('trip_packing', 'price', 'REAL');
-addColumn('trip_packing', 'fin_tx_id', 'INTEGER REFERENCES fin_transactions(id) ON DELETE SET NULL');
-// money spent during the trip, possibly in another currency; eur is what counts (amount × rate)
-db.exec(`
-CREATE TABLE IF NOT EXISTS trip_expenses (
-  id INTEGER PRIMARY KEY,
-  trip_id INTEGER NOT NULL REFERENCES trips(id) ON DELETE CASCADE,
-  date TEXT NOT NULL,
-  title TEXT NOT NULL,
-  category TEXT,
-  amount REAL NOT NULL,
-  currency TEXT NOT NULL DEFAULT 'EUR',
-  rate REAL NOT NULL DEFAULT 1,
-  eur REAL NOT NULL,
-  fin_tx_id INTEGER REFERENCES fin_transactions(id) ON DELETE SET NULL,
-  created_at INTEGER
-);
-CREATE INDEX IF NOT EXISTS idx_trip_expenses ON trip_expenses(trip_id, date);
-`);
-
-// files attached to a plan item (booking confirmations, tickets, QR codes); file = path below Dateien
-db.exec(`
-CREATE TABLE IF NOT EXISTS trip_item_files (
-  id INTEGER PRIMARY KEY,
-  item_id INTEGER NOT NULL REFERENCES trip_items(id) ON DELETE CASCADE,
-  file TEXT NOT NULL,
-  created_at INTEGER
-);
-CREATE INDEX IF NOT EXISTS idx_trip_item_files ON trip_item_files(item_id);
-`);
 
 // items of one trip (or the given rows) with their attachments as files: [{ id, file }]
 function withFiles(items) {
@@ -390,7 +394,7 @@ const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 40 
 // writes an uploaded file into the trip's folder (never overwrites) and returns its path below Dateien
 function storeTripFile(trip, file) {
   const folder = path.join('Reisen', `${safeName(trip.title)} (${trip.start_date.slice(0, 4)})`);
-  const dir = path.join(FILES_DIR, folder);
+  const dir = path.join(filesRoot(), folder);
   fs.mkdirSync(dir, { recursive: true });
   const original = safeName(path.basename(Buffer.from(file.originalname, 'latin1').toString('utf8')));
   const ext = path.extname(original);
@@ -401,7 +405,7 @@ function storeTripFile(trip, file) {
   return path.join(folder, name).split(path.sep).join('/');
 }
 
-travelRouter.post('/travel/bookings/:id/file', upload.single('file'), (req, res) => {
+travelRouter.post('/travel/bookings/:id/file', keepUser(upload.single('file')), (req, res) => {
   const b = db.prepare('SELECT * FROM trip_bookings WHERE id = ?').get(Number(req.params.id));
   if (!b) throw new HttpError(404, 'Buchung nicht gefunden');
   if (!req.file) throw new HttpError(400, 'Keine Datei empfangen');
@@ -416,7 +420,7 @@ travelRouter.delete('/travel/bookings/:id/file', (req, res) => {
 });
 
 // several files per plan item, e.g. the confirmation and a QR code per person
-travelRouter.post('/travel/items/:id/files', upload.array('files', 20), (req, res) => {
+travelRouter.post('/travel/items/:id/files', keepUser(upload.array('files', 20)), (req, res) => {
   const it = db.prepare('SELECT * FROM trip_items WHERE id = ?').get(Number(req.params.id));
   if (!it) throw new HttpError(404, 'Eintrag nicht gefunden');
   if (!req.files?.length) throw new HttpError(400, 'Keine Datei empfangen');
@@ -637,14 +641,14 @@ const excerpt = (html, n = 240) => {
 travelRouter.get('/travel/trips/:id/review', ah(async (req, res) => {
   const trip = tripOf(req.params.id);
   let journal = [];
-  try {
+  if (can('journal')) {
     journal = db.prepare('SELECT date, title, mood, content FROM journal_entries WHERE date >= ? AND date <= ? ORDER BY date').all(trip.start_date, trip.end_date)
       .map((e) => ({ date: e.date, title: e.title || '', mood: e.mood || null, text: excerpt(e.content) }))
       .filter((e) => e.title || e.text || e.mood);
-  } catch { /* diary not set up */ }
+  }
 
   const photosJob = (async () => {
-    if (!immich.isConfigured()) return { configured: false };
+    if (!can('photos') || !immich.isConfigured()) return { configured: false };
     const all = [];
     let page = 1;
     for (; page && all.length < 1000; ) {
@@ -779,7 +783,7 @@ travelRouter.post('/travel/trips/:id/cover/web', ah(async (req, res) => {
   const trip = tripOf(req.params.id);
   const img = await openverse.download(req.body?.id);
   const name = `trip-${trip.id}-${img.key}.${img.ext}`;
-  fs.writeFileSync(path.join(COVERS_DIR, name), img.buffer);
+  fs.writeFileSync(path.join(coversDir(), name), img.buffer);
   db.prepare('UPDATE trips SET cover = NULL, cover_file = ?, cover_credit = ? WHERE id = ?').run(name, JSON.stringify(img.credit), trip.id);
   if (trip.cover_file !== name) removeCoverFile(trip.cover_file);
   res.json({ ok: true, cover_file: name });
@@ -789,13 +793,13 @@ travelRouter.get('/travel/trips/:id/cover-image', (req, res) => {
   const trip = tripOf(req.params.id);
   if (!trip.cover_file || !COVER_FILE.test(trip.cover_file)) throw new HttpError(404, 'Kein Titelbild');
   // the file name changes with every new photo, so the browser may keep it for long
-  res.sendFile(path.join(COVERS_DIR, trip.cover_file), { headers: { 'Cache-Control': 'private, max-age=31536000, immutable', 'X-Content-Type-Options': 'nosniff' } });
+  res.sendFile(path.join(coversDir(), trip.cover_file), { headers: { 'Cache-Control': 'private, max-age=31536000, immutable', 'X-Content-Type-Options': 'nosniff' } });
 });
 
 // photos taken during the trip (Immich localDateTime, so the day boundaries are local wall-clock time)
 travelRouter.get('/travel/trips/:id/photos', ah(async (req, res) => {
   const trip = tripOf(req.params.id);
-  if (!immich.isConfigured()) return res.json({ configured: false, items: [], nextPage: null });
+  if (!can('photos') || !immich.isConfigured()) return res.json({ configured: false, items: [], nextPage: null });
   const r = await immich.library({ page: req.query.page, order: 'asc', after: trip.start_date, before: addDaysIso(trip.end_date, 1) });
   res.json({ configured: true, ...r, webUrl: immich.webUrl() });
 }));
@@ -1074,7 +1078,7 @@ export function tripReminder(trip, tomorrow) {
 async function sendTripReminder(trip, lines) {
   const settings = getSetting('alerts', ALERT_DEFAULTS);
   const message = lines.join('\n');
-  db.prepare('INSERT INTO alerts (ts, level, source, message) VALUES (?, ?, ?, ?)').run(Date.now(), 'ok', 'Reisen', `${trip.title}: ${lines[0]}`);
+  personalAlert('Reisen', `${trip.title}: ${lines[0]}`);
   const jobs = [];
   if (settings.ntfy) jobs.push(sendNtfy('ok', trip.title, message, undefined, { tags: ['airplane'], click: `homelab://open/travel/${trip.id}` }).catch((e) => console.error('ntfy fehlgeschlagen:', e.message)));
   if (settings.email) jobs.push(sendMail(`[Nexus] Reise: ${trip.title}`, `${message}\n\nNexus → Reisen`).catch((e) => console.error('E-Mail fehlgeschlagen:', e.message)));
@@ -1109,7 +1113,7 @@ travelRouter.post('/travel/reminder/test', ah(async (req, res) => {
 }));
 
 export function startTravel() {
-  const run = moduleJob('travel', () => { try { checkReminders(); } catch (e) { console.error('Reisen: Erinnerung fehlgeschlagen', e); } });
+  const run = moduleJob('travel', () => { try { checkReminders(); } catch (e) { console.error('Reisen: Erinnerung fehlgeschlagen', e); } }, { perUser: true });
   setTimeout(run, 40 * 1000);
   setInterval(run, 5 * 60 * 1000);
 }

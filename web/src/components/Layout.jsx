@@ -7,7 +7,8 @@ import { api } from '../api.js';
 import { ToastHost } from './ui.jsx';
 import CommandPalette from './CommandPalette.jsx';
 import NexusLogo from './NexusLogo.jsx';
-import { MODULE, MODULES, loadModules, moduleOfUrl, useModulesOff } from '../modules.js';
+import { EXTRA_AREAS, MODULE, MODULES, loadModules, moduleOfUrl, useModulesOff } from '../modules.js';
+import { can, canEdit, isAdmin } from '../access.js';
 import { effectiveTheme, setMode, syncAppearance } from '../theme.js';
 
 const MiniPlayer = lazy(() => import('./MiniPlayer.jsx'));
@@ -44,14 +45,25 @@ class PageBoundary extends Component {
   }
 }
 
+const stop = (e) => { e.preventDefault(); e.stopPropagation(); };
+
 // shown in place of a page whose module is off (old link, bookmark, shortcut of the Android app)
 function ModuleOff({ id }) {
-  const m = MODULE[id];
+  const m = MODULE[id] || EXTRA_AREAS.find((x) => x.id === id);
+  if (!can(id)) {
+    return (
+      <div className="card empty">
+        <m.icon size={28} />
+        <div>Du hast keinen Zugriff auf „{m.label}“.</div>
+        <div className="faint" style={{ marginTop: 6 }}>Ein Admin kann ihn dir unter Einstellungen → Benutzer geben.</div>
+      </div>
+    );
+  }
   return (
     <div className="card empty">
       <m.icon size={28} />
       <div>Das Modul „{m.label}“ ist ausgeschaltet.</div>
-      <Link className="btn sm" style={{ marginTop: 12 }} to="/settings/modules">Module verwalten</Link>
+      {isAdmin() && <Link className="btn sm" style={{ marginTop: 12 }} to="/settings/modules">Module verwalten</Link>}
     </div>
   );
 }
@@ -80,6 +92,8 @@ export default function Layout({ user, onLogout }) {
   const fullBleed = !off.has(pageModule) && (/^\/services\/\d+\/view/.test(location.pathname) || /^\/draw\/\d+/.test(location.pathname));
   const wide = location.pathname === '/';
   const immersive = location.pathname.startsWith('/music') && !off.has(pageModule);
+  // only looking is allowed: the buttons that change something are hidden (styles.css). Playing music changes nothing here
+  const readonly = pageModule && pageModule !== 'music' && !off.has(pageModule) && !canEdit(pageModule);
   const [searching, setSearching] = useState(false);
   const [folded, setFolded] = useState(() => { try { return JSON.parse(localStorage.getItem('hl-nav-folded') || '[]'); } catch { return []; } });
   const toggleSection = (name) => setFolded((f) => {
@@ -132,7 +146,10 @@ export default function Layout({ user, onLogout }) {
           {NAV.map((group) => {
             // a folded category still shows the page you are on; the icon-only sidebar shows everything
             const isFolded = !collapsed && folded.includes(group.section);
-            const shown = group.items.filter((item) => !off.has(item.id));
+            const shown = group.items
+              // somebody who may see the letters but not the documentation still gets there
+              .map((item) => (item.id === 'docs' && off.has('docs') && !off.has('letters') ? { id: 'letters', to: '/docs/briefe', label: 'Briefe', icon: item.icon } : item))
+              .filter((item) => !off.has(item.id));
             if (!shown.length) return null;
             const items = isFolded ? shown.filter((item) => isActive(item, location.pathname)) : shown;
             return (
@@ -167,7 +184,9 @@ export default function Layout({ user, onLogout }) {
           <span className="spacer" />
           <button className="btn icon ghost" onClick={() => setSearching(true)} aria-label="Suchen"><Search size={19} /></button>
         </div>
-        <main className={`content ${fullBleed ? 'full' : ''} ${wide ? 'wide' : ''} ${immersive ? 'immersive' : ''}`}>
+        <main className={`content ${fullBleed ? 'full' : ''} ${wide ? 'wide' : ''} ${immersive ? 'immersive' : ''} ${readonly ? 'readonly' : ''} ${isAdmin() ? '' : 'member'}`}
+          onDragStartCapture={readonly ? stop : undefined} onDropCapture={readonly ? stop : undefined}>
+          {readonly && !fullBleed && <p className="readonly-note">Du kannst hier alles ansehen, aber nichts ändern.</p>}
           <PageBoundary path={location.pathname}>
             {off.has(pageModule) ? <ModuleOff id={pageModule} />
               : <Suspense fallback={<div className="page-loading"><div className="spinner" /></div>}><Outlet context={{ user }} /></Suspense>}

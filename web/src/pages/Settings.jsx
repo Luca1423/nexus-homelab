@@ -3,11 +3,13 @@ import { Link, NavLink, useLocation, useNavigate, useParams, useSearchParams } f
 import {
   ArrowLeft, Bell, BellRing, Check, ChevronRight, Clapperboard, Cpu, DatabaseBackup, Download, House, RefreshCw, Images, KeyRound, Mail,
   Monitor, Moon, Music, Palette, Search, ShieldCheck, Shuffle, Star, Sun, Copy, ExternalLink, LogIn, Unplug, CalendarCheck, Plane, Smartphone,
-  Gamepad2, Library, LayoutGrid, Server, BookOpen, ChevronDown, CircleAlert, Undo2,
+  Gamepad2, Library, LayoutGrid, Server, BookOpen, ChevronDown, CircleAlert, Undo2, Users,
 } from 'lucide-react';
 import { api } from '../api.js';
+import { isAdmin } from '../access.js';
+import UserSettings from '../components/UserSettings.jsx';
 import { SOURCE_URL } from '../source.js';
-import { MODULES, moduleOn, saveModules, useModulesOff } from '../modules.js';
+import { MODULES, isDisabled, moduleOn, saveModules, useModulesOff } from '../modules.js';
 import { Field, toast, copyText } from '../components/ui.jsx';
 import { TwoFactorSection, SessionsSection } from '../components/SecuritySettings.jsx';
 import { DESIGNS, getDesign, getMode, setMode, effectiveTheme, getCustom, setCustom, chooseDesign, isCustomized, isLocalOnly, setLocalOnly, SWATCHES, validHex, contrast, onColor, fitContrast } from '../theme.js';
@@ -129,6 +131,7 @@ function SpotifyAccount({ saved, onChanged }) {
   const [res, setRes] = useState(null);
   const sp = saved.spotify;
   const ready = Boolean(sp.clientId && sp.hasSecret);
+  const missing = isAdmin() ? 'Speichere zuerst oben Client-ID und Client-Secret.' : 'Ein Admin muss zuerst die Spotify-App eintragen. Dein Spotify-Konto muss dort außerdem unter „User Management“ freigeschaltet sein.';
   // with the portal's own callback address Spotify sends the browser straight back, no copying needed
   const direct = sp.redirectUri === spotifyCallback();
   const [params, setParams] = useSearchParams();
@@ -185,7 +188,7 @@ function SpotifyAccount({ saved, onChanged }) {
       <SetCard title="Konto verbinden" nav="Konto"
         description={ready
           ? 'Einmalig nötig. Spotify fragt nach deiner Zustimmung und schickt dich danach hierher zurück. Nexus bleibt angemeldet und erneuert den Zugang selbst.'
-          : 'Speichere zuerst oben Client-ID und Client-Secret.'}>
+          : missing}>
         <button className="btn primary" onClick={login} disabled={!ready || !!busy}><LogIn size={15} /> {busy === 'login' ? 'Weiter zu Spotify…' : 'Bei Spotify anmelden'}</button>
         <Result value={res} />
       </SetCard>
@@ -195,7 +198,7 @@ function SpotifyAccount({ saved, onChanged }) {
     <SetCard title="Konto verbinden" nav="Konto"
       description={ready
         ? 'Einmalig nötig. Danach bleibt Nexus angemeldet und erneuert den Zugang selbst.'
-        : 'Speichere zuerst oben Client-ID und Client-Secret.'}>
+        : missing}>
       <ol className="set-steps">
         <li>
           <span>Auf <b>Bei Spotify anmelden</b> klicken und den Zugriff erlauben.</span>
@@ -289,16 +292,18 @@ function PlannerSettings() {
                 warranty: 'Wann die Garantie im Inventar endet', trips: 'Reisen und Buchungen (Flüge, Check-in …)', maintenance: 'Wartungsfenster der Dienste (nur Woche und Monat)',
               }[k]} />
           ))}
-          <SetRow title="Bundesland" description="Für die Feiertage">
+          {isAdmin() && <SetRow title="Bundesland" description="Für die Feiertage, gilt für alle Benutzer">
             <select value={p.state} onChange={(e) => save({ state: e.target.value })} style={{ width: 'auto' }} aria-label="Bundesland">
               {Object.entries(p.states).map(([k, n]) => <option key={k} value={k}>{n}</option>)}
             </select>
-          </SetRow>
+          </SetRow>}
         </div>
       </SetCard>
 
       <SetCard title="Müllabfuhr" description="Abholtermine über die MyMuell-App-Schnittstelle (die Quelle, die auch die Home-Assistant-Integration „Waste Collection Schedule“ nutzt). Wird zweimal täglich aktualisiert.">
         <div className="set-rows">
+          {!isAdmin() && <SetRow title="Abholort" description={[p.waste.street, p.waste.city].filter(Boolean).join(', ') || 'Noch nicht gewählt'}><span className="faint">stellt ein Admin ein</span></SetRow>}
+          {isAdmin() && <>
           <SetRow title="Ort" description={p.waste.city || 'Nicht gewählt'}>
             <span style={{ position: 'relative', display: 'block', width: 220 }}>
               <input value={cityQ} onChange={(e) => setCityQ(e.target.value)} placeholder={p.waste.city ? 'Anderen Ort suchen' : 'Ort suchen'} aria-label="Ort suchen" />
@@ -333,6 +338,7 @@ function PlannerSettings() {
             <ToggleRow key={t.type} title={<span className="row" style={{ gap: 8 }}><i className="pl-bin" style={{ background: t.color }} />{t.title}</span>} label={t.title} value={t.on}
               onChange={async (v) => { await save({ waste: { bins: { ...p.waste.bins, [t.type]: v } } }); loadTypes(); }} />
           ))}
+          </>}
           <ToggleRow title="Erinnerung am Vorabend" description="„Müll rausstellen: Biotonne, Altpapier“ per Push/E-Mail" value={p.wasteReminder} onChange={(v) => save({ wasteReminder: v })} />
           {p.wasteReminder && (
             <SetRow title="Erinnerung ab" description="Uhrzeit am Vorabend">
@@ -488,7 +494,7 @@ function ModuleSettings() {
         <SetCard key={name} title={name}>
           <div className="set-rows">
             {MODULES.filter((m) => m.section === name).map((m) => (
-              <ToggleRow key={m.id} label={m.label} title={<span className="row" style={{ gap: 8 }}><m.icon size={15} />{m.label}</span>} description={m.text} value={!off.has(m.id)} disabled={busy}
+              <ToggleRow key={m.id} label={m.label} title={<span className="row" style={{ gap: 8 }}><m.icon size={15} />{m.label}</span>} description={m.text} value={!isDisabled(m.id)} disabled={busy}
                 onChange={(v) => save(v ? [...off].filter((id) => id !== m.id) : [...off, m.id])} />
             ))}
           </div>
@@ -558,11 +564,11 @@ const GROUPS = [
   {
     title: 'Homelab',
     items: [
-      { id: 'proxmox', module: 'proxmox', icon: Cpu, color: '#e57000', title: 'Proxmox VE', text: 'Server, VMs und Container', keywords: 'api token tls node',
+      { id: 'proxmox', admin: true, module: 'proxmox', icon: Cpu, color: '#e57000', title: 'Proxmox VE', text: 'Server, VMs und Container', keywords: 'api token tls node',
         sections: [['Verbindung', 'adresse token secret node tls zertifikat']] },
-      { id: 'homeassistant', icon: House, color: '#18bcf2', title: 'Home Assistant', text: 'Werte und Schalter auf dem Dashboard', keywords: 'smart home token',
+      { id: 'homeassistant', admin: true, icon: House, color: '#18bcf2', title: 'Home Assistant', text: 'Werte und Schalter auf dem Dashboard', keywords: 'smart home token',
         sections: [['Verbindung', 'adresse zugangs-token tls']] },
-      { id: 'immich', module: 'photos', icon: Images, color: '#4250af', title: 'Immich', text: 'Fotos und Diashow', keywords: 'fotos bilder api schlüssel',
+      { id: 'immich', admin: true, module: 'photos', icon: Images, color: '#4250af', title: 'Immich', text: 'Fotos und Diashow', keywords: 'fotos bilder api schlüssel',
         sections: [['Verbindung', 'adresse api-schlüssel diashow sekunden']] },
       { id: 'airtrail', module: 'travel', icon: Plane, color: '#0284c7', title: 'AirTrail', text: 'Flüge im Reisen-Tab', keywords: 'flug flüge flughafen airtrail reisen urlaub api schlüssel',
         sections: [['Verbindung', 'adresse api-schlüssel']] },
@@ -595,31 +601,56 @@ const GROUPS = [
   {
     title: 'Konto & Gerät',
     items: [
-      { id: 'modules', icon: LayoutGrid, color: '#0891b2', title: 'Module', text: 'Nicht gebrauchte Tabs ausschalten', keywords: 'modul tab reiter menü seitenleiste ausblenden verstecken ausschalten einschalten',
+      { id: 'modules', admin: true, icon: LayoutGrid, color: '#0891b2', title: 'Module', text: 'Nicht gebrauchte Tabs ausschalten', keywords: 'modul tab reiter menü seitenleiste ausblenden verstecken ausschalten einschalten',
         sections: [['Übersicht', 'planer'], ['Alltag', 'finanzen essen wunschliste reisen tagebuch'], ['Medien', 'fotos filme serien spiele musik zeichnen'], ['Homelab', 'proxmox dienste netzwerk serverschrank inventar'], ['Ablage', 'dokumente dateien']] },
+      { id: 'users', admin: true, icon: Users, color: '#7c3aed', title: 'Benutzer', text: 'Konten und was jeder sehen und ändern darf', keywords: 'benutzer konto konten user rechte zugriff berechtigung admin familie passwort zurücksetzen löschen anlegen',
+        sections: [['Konten', 'anlegen rechte admin passwort löschen'], ['Getrennt', 'gemeinsam privat eigene daten dateien']] },
       { id: 'security', icon: ShieldCheck, color: '#16a34a', title: 'Sicherheit', text: 'Passwort, Zwei-Faktor-Anmeldung, Sitzungen', keywords: 'passwort 2fa totp sitzungen geräte anmeldung',
         sections: [['Passwort', 'ändern'], ['Zwei-Faktor', '2fa totp authenticator wiederherstellungscodes'], ['Sitzungen', 'geräte abmelden anmeldungen']] },
       { id: 'appearance', icon: Palette, color: '#db2777', title: 'Design', text: 'Farben, Ecken und hell/dunkel', keywords: 'design theme farbe dunkel hell modus aussehen stil rund eckig',
         sections: [['Vorlage', 'design vorlage zurücksetzen'], ['Farben', 'primärfarbe sekundärfarbe hintergrund tönung kontrast'], ['Form', 'ecken rund eckig abgerundet badges karten rahmen'], ['Schrift', 'schriftart schriftgröße dichte abstände kompakt'], ['Seitenleiste', 'seitenleiste animationen bewegung'], ['Modus', 'hell dunkel system'], ['Geräte', 'server synchron handy gerät speichern']] },
       { id: 'app', icon: Smartphone, color: '#2563eb', title: 'Nexus-App', text: 'App-Sperre und Server', appOnly: true, keywords: 'app handy android sperre sperrzeit zeit minuten timeout biometrie fingerabdruck gesicht pin entsperren server adresse verbindung vpn',
         sections: [['App-Sperre', 'fingerabdruck pin sperrzeit'], ['Server', 'adresse vpn'], ['Version', 'update']] },
-      { id: 'backup', icon: DatabaseBackup, color: '#64748b', title: 'Backup', text: 'Datenbank herunterladen', keywords: 'sicherung export datenbank',
+      { id: 'backup', admin: true, icon: DatabaseBackup, color: '#64748b', title: 'Backup', text: 'Datenbanken herunterladen', keywords: 'sicherung export datenbank',
         sections: [['Datenbank', 'herunterladen']] },
-      { id: 'updates', icon: RefreshCw, color: '#475569', title: 'Updates', text: 'Version und neue Funktionen', keywords: 'update aktualisieren version neu änderungen changelog github',
+      { id: 'updates', admin: true, icon: RefreshCw, color: '#475569', title: 'Updates', text: 'Version und neue Funktionen', keywords: 'update aktualisieren version neu änderungen changelog github',
         sections: [['Version', 'installiert prüfen suchen'], ['Installieren', 'befehl git docker'], ['Neuerungen', 'änderungen changelog']] },
     ],
   },
 ];
+// what the pages are about for somebody who only sees their own part of them
+const OWN = {
+  airtrail: { text: 'Eigenes AirTrail-Konto verbinden' },
+  media: { title: 'Jellyfin', text: 'Gesehenes mit deinem Jellyfin-Benutzer abgleichen', sections: [['Jellyfin', 'mediaserver benutzer gesehen'], ['Abgleich', 'jellyfin synchronisieren übertragen']] },
+  games: { title: 'Steam', text: 'Eigene Steam-Bibliothek abgleichen', sections: [['Steam', 'web-api-schlüssel steam-id profil'], ['Steam-Abgleich', 'bibliothek spielzeit übernehmen']] },
+  spotify: { text: 'Eigenes Spotify-Konto verbinden', sections: [['Konto', 'anmelden verbinden trennen'], ['Bewerten', 'liken lieblingssongs sterne']] },
+  planner: { text: 'Ebenen, Erinnerungen, Zusammenfassung, Kalender-Abo' },
+  alerts: { sections: [['Kanäle', 'dashboard e-mail push'], ['Medien', 'folgen serien spiele erscheinen'], ['Erinnerungen', 'finanzen reisen wöchentlich']] },
+  email: { title: 'E-Mail', text: 'Wohin deine Meldungen gehen', sections: [['Empfänger', 'adresse mail']] },
+};
+const mine = (i) => (isAdmin() || !OWN[i.id] ? i : { ...i, ...OWN[i.id] });
 const ITEMS = Object.fromEntries(GROUPS.flatMap((g) => g.items).map((i) => [i.id, i]));
 // pages that belong to a module disappear with it; their address still works
-const itemOn = (i) => (!i.appOnly || IN_APP) && (!i.module || moduleOn(i.module));
-const visibleGroups = () => GROUPS.map((g) => ({ ...g, items: g.items.filter(itemOn) })).filter((g) => g.items.length);
+const itemOn = (i) => (!i.admin || isAdmin()) && (!i.appOnly || IN_APP) && (!i.module || moduleOn(i.module));
+const visibleGroups = () => GROUPS.map((g) => ({ ...g, items: g.items.filter(itemOn).map(mine) })).filter((g) => g.items.length);
 // things that count as "connected" in the overview summary
 const SERVICES = ['proxmox', 'homeassistant', 'immich', 'airtrail', 'media', 'games', 'spotify'];
+
+// can Nexus send this person a mail? Without admin rights only `ready` is known about the server
+const mailOk = (saved) => Boolean((saved.smtp.host || saved.smtp.ready) && saved.smtp.to);
 
 // status of one settings page: tone ok (set up), warn (needs attention), off (not set up), info (just a value)
 function statusInfo(id, saved, sec) {
   const setup = (ok, text) => (ok ? { tone: 'ok', text: text || 'Eingerichtet' } : { tone: 'off', text: 'Nicht eingerichtet' });
+  if (saved.own) {
+    switch (id) {
+      case 'airtrail': return setup(saved.airtrail.url && saved.airtrail.hasKey);
+      case 'media': return setup(saved.jellyfin.ready && saved.jellyfin.connected, saved.jellyfin.userName || 'Verbunden');
+      case 'games': return setup(saved.steam.hasKey && saved.steam.steamId, 'Verbunden');
+      case 'spotify': return setup(saved.spotify.connected, 'Verbunden');
+      default:
+    }
+  }
   switch (id) {
     case 'proxmox': return setup(saved.proxmox.url && saved.proxmox.hasSecret);
     case 'homeassistant': return setup(saved.homeassistant.url && saved.homeassistant.hasToken);
@@ -635,10 +666,10 @@ function statusInfo(id, saved, sec) {
     case 'spotify':
       if (saved.spotify.connected) return { tone: 'ok', text: 'Verbunden' };
       return saved.spotify.clientId && saved.spotify.hasSecret ? { tone: 'warn', text: 'Konto fehlt' } : setup(false);
-    case 'email': return setup(saved.smtp.host && saved.smtp.to);
+    case 'email': return setup(mailOk(saved));
     case 'push': return setup(saved.ntfy.topic);
     case 'alerts': {
-      if (saved.alerts.email && !(saved.smtp.host && saved.smtp.to)) return { tone: 'warn', text: 'E-Mail fehlt' };
+      if (saved.alerts.email && !mailOk(saved)) return { tone: 'warn', text: 'E-Mail fehlt' };
       if (saved.alerts.ntfy && !saved.ntfy.topic) return { tone: 'warn', text: 'Push fehlt' };
       const ch = ['Dashboard', saved.alerts.email && 'E-Mail', saved.alerts.ntfy && 'Push'].filter(Boolean);
       return { tone: 'info', text: ch.join(' · ') };
@@ -648,7 +679,7 @@ function statusInfo(id, saved, sec) {
       return a ? { tone: a.lock ? 'ok' : 'warn', text: a.lock ? 'Sperre an' : 'Sperre aus' } : null;
     }
     case 'modules': {
-      const n = MODULES.filter((m) => !moduleOn(m.id)).length;
+      const n = MODULES.filter((m) => isDisabled(m.id)).length;
       return { tone: 'info', text: n ? `${n} aus` : 'Alle an' };
     }
     case 'updates':
@@ -875,7 +906,7 @@ function Shell({ id, saved, sec, head, children }) {
 }
 
 function SubPage({ id, saved, sec, children }) {
-  const item = ITEMS[id];
+  const item = mine(ITEMS[id]);
   return (
     <Shell id={id} saved={saved} sec={sec} head={(
       <header className="set-head">
@@ -896,6 +927,14 @@ const hostOf = (url) => { try { return new URL(url).host; } catch { return url |
 
 // what each connection points to, for the table on the start page
 function detailOf(id, saved) {
+  if (saved.own) {
+    switch (id) {
+      case 'media': return saved.jellyfin.userName || '';
+      case 'games': return saved.steam.steamId || '';
+      case 'email': return saved.smtp.to;
+      default:
+    }
+  }
   switch (id) {
     case 'proxmox': return [hostOf(saved.proxmox.url), saved.proxmox.node].filter(Boolean).join(' · ');
     case 'homeassistant': return hostOf(saved.homeassistant.url);
@@ -915,13 +954,13 @@ function Overview({ saved, sec, onSaved }) {
   const { design, mode } = useAppearance();
   const [busy, setBusy] = useState(false);
   const attention = attentionOf(saved, sec);
-  const smtpOk = saved.smtp.host && saved.smtp.to;
+  const smtpOk = mailOk(saved);
   const ntfyOk = !!saved.ntfy.topic;
   const channel = async (k, v) => {
     setBusy(true);
     try { onSaved(await api.put('/api/settings/alerts', { ...saved.alerts, [k]: v })); toast('Gespeichert'); } catch (e) { toast(e.message, true); } finally { setBusy(false); }
   };
-  const rows = [...SERVICES, 'email', 'push'].map((id) => ITEMS[id]).filter(itemOn);
+  const rows = [...SERVICES, 'email', 'push'].map((id) => ITEMS[id]).filter(itemOn).map(mine);
 
   return (
     <Shell saved={saved} sec={sec} head={(
@@ -966,12 +1005,14 @@ function Overview({ saved, sec, onSaved }) {
             </select>
           </SetRow>
           <ToggleRow title="Meldungen per E-Mail" disabled={busy || (!smtpOk && !saved.alerts.email)} value={saved.alerts.email} onChange={(v) => channel('email', v)}
-            description={smtpOk ? `An ${saved.smtp.to}` : <>SMTP fehlt noch. <Link to="/settings/email">Einrichten</Link></>} />
+            description={smtpOk ? `An ${saved.smtp.to}` : <>{saved.own ? 'Empfänger' : 'SMTP'} fehlt noch. <Link to="/settings/email">Einrichten</Link></>} />
           <ToggleRow title="Meldungen als Push" disabled={busy || (!ntfyOk && !saved.alerts.ntfy)} value={saved.alerts.ntfy} onChange={(v) => channel('ntfy', v)}
             description={ntfyOk ? 'Über ntfy aufs Handy' : <>ntfy fehlt noch. <Link to="/settings/push">Einrichten</Link></>} />
-          <SetRow title="Backup" description="Datenbank ohne hochgeladene Dateien">
-            <a className="btn sm" href="/api/backup"><Download size={14} /> Herunterladen</a>
-          </SetRow>
+          {isAdmin() && (
+            <SetRow title="Backup" description="Datenbanken ohne hochgeladene Dateien">
+              <a className="btn sm" href="/api/backup"><Download size={14} /> Herunterladen</a>
+            </SetRow>
+          )}
         </div>
       </SetCard>
     </Shell>
@@ -1082,6 +1123,45 @@ function SteamSyncCard({ enabled }) {
         </div>
       )}
     </SetCard>
+  );
+}
+
+// without admin rights: the server is set up already, here somebody only says who they are there
+function JellyfinOwn({ saved, onSaved }) {
+  const jf = saved.jellyfin;
+  const [v, setV] = useState({ username: '', password: '' });
+  const [busy, setBusy] = useState(false);
+  const [res, setRes] = useState(null);
+  const run = async (fn, text) => {
+    setBusy(true); setRes(null);
+    try { onSaved(await fn()); if (text) setRes({ ok: true, text }); } catch (e) { setRes({ ok: false, text: e.message }); } finally { setBusy(false); }
+  };
+  const flag = (k) => (on) => run(() => api.put('/api/settings/jellyfin', { [k]: on }));
+  if (!jf.ready) return <SetCard title="Jellyfin"><p className="hint">Ein Admin muss zuerst den Jellyfin-Server eintragen.</p></SetCard>;
+  return (
+    <>
+      {jf.connected ? (
+        <SetCard title="Jellyfin" status={<Pill info={{ tone: 'ok', text: 'Verbunden' }} />} description="Was du in Jellyfin schaust, wird hier als gesehen eingetragen, und umgekehrt.">
+          <div className="set-rows">
+            <SetRow title={jf.userName || 'Verbunden'} description="Dein Benutzer in Jellyfin"><button type="button" className="btn sm ghost" disabled={busy} onClick={() => run(() => api.del('/api/settings/jellyfin/login'))}><Unplug size={14} /> Trennen</button></SetRow>
+            <ToggleRow title="In Jellyfin Gesehenes übernehmen" value={jf.importWatched} disabled={busy} onChange={flag('importWatched')} />
+            <ToggleRow title="Neue Titel automatisch aufnehmen" value={jf.autoAdd} disabled={busy || !jf.importWatched} onChange={flag('autoAdd')} />
+            <ToggleRow title="Hier Abgehaktes auch in Jellyfin markieren" value={jf.pushWatched} disabled={busy} onChange={flag('pushWatched')} />
+          </div>
+          <Result value={res} />
+        </SetCard>
+      ) : (
+        <SetCard title="Jellyfin" description="Melde dich einmal mit deinem Jellyfin-Benutzer an, damit Nexus weiß, welcher Stand deiner ist. Das Passwort wird nur dafür benutzt und nicht gespeichert."
+          actions={<><div className="spacer" /><button type="button" className="btn primary" disabled={busy || !v.username} onClick={() => run(() => api.post('/api/settings/jellyfin/login', v), 'Verbunden. Der erste Abgleich läuft jetzt.')}>{busy ? 'Melde an…' : 'Anmelden'}</button></>}>
+          <div className="form-grid">
+            <Field field={{ key: 'username', label: 'Benutzername in Jellyfin' }} value={v.username} onChange={(k, x) => setV((o) => ({ ...o, [k]: x }))} />
+            <Field field={{ key: 'password', label: 'Passwort in Jellyfin', type: 'password' }} value={v.password} onChange={(k, x) => setV((o) => ({ ...o, [k]: x }))} />
+          </div>
+          <Result value={res} />
+        </SetCard>
+      )}
+      <JellyfinSyncCard enabled={jf.connected} />
+    </>
   );
 }
 
@@ -1440,7 +1520,7 @@ export default function Settings() {
 
   if (!s) return <div className="center-screen"><div className="spinner" /></div>;
   if (!section) return <Overview saved={saved} sec={sec} onSaved={apply} />;
-  if (!ITEMS[section]) return <div className="error-box">Diese Einstellung gibt es nicht. <Link to="/settings">Zur Übersicht</Link></div>;
+  if (!ITEMS[section] || (ITEMS[section].admin && !isAdmin())) return <div className="error-box">{ITEMS[section] ? 'Diese Einstellung kann nur ein Admin öffnen.' : 'Diese Einstellung gibt es nicht.'} <Link to="/settings">Zur Übersicht</Link></div>;
 
   const set = (key) => (k, v) => setS((x) => ({ ...x, [key]: { ...x[key], [k]: v } }));
   const dirty = (key) => JSON.stringify(s[key]) !== JSON.stringify(saved[key]);
@@ -1501,6 +1581,9 @@ export default function Settings() {
     case 'modules':
       body = <ModuleSettings />;
       break;
+    case 'users':
+      body = <UserSettings SetCard={SetCard} />;
+      break;
     case 'updates':
       body = <UpdateSettings info={saved.updates} onInfo={(updates) => setSaved((x) => ({ ...x, updates }))} />;
       break;
@@ -1551,7 +1634,7 @@ export default function Settings() {
       break;
 
     case 'media':
-      body = (
+      body = saved.own ? <JellyfinOwn saved={saved} onSaved={apply} /> : (
         <>
           <SetCard title="TMDB" status={conn(saved.tmdb.hasToken)}
             description="Für Suche, Poster, Beschreibungen und Episodenlisten. Kostenloses Konto auf themoviedb.org anlegen, dann unter Einstellungen → API den „API-Lesezugriffs-Token“ (beginnt mit eyJ…) kopieren. Der Token bleibt auf dem Server."
@@ -1623,7 +1706,7 @@ export default function Settings() {
     case 'games':
       body = (
         <>
-          <SetCard title="IGDB (über Twitch)" nav="IGDB" icon={Gamepad2} status={conn(saved.igdb?.clientId && saved.igdb?.hasSecret)}
+          {isAdmin() && <SetCard title="IGDB (über Twitch)" nav="IGDB" icon={Gamepad2} status={conn(saved.igdb?.clientId && saved.igdb?.hasSecret)}
             description="Die Spieledatenbank IGDB gehört zu Twitch und ist kostenlos. Daher kommen Suche, Cover, Genres, Wertungen, die übliche Spieldauer und die Vorschläge. Client-ID und Secret bleiben auf dem Server."
             actions={actions('igdb', '/api/settings/igdb', {
               testOk: (r) => `Verbindung erfolgreich${r.sample ? ` (Testabfrage: „${r.sample}“)` : ''}. Vergiss nicht zu speichern.`,
@@ -1640,7 +1723,7 @@ export default function Settings() {
               <Field field={{ key: 'clientSecret', label: 'Client-Secret', type: 'password', placeholder: secretPh(s.igdb.hasSecret), full: true }} value={s.igdb.clientSecret} onChange={set('igdb')} />
             </div>
             <Result value={result.igdb} />
-          </SetCard>
+          </SetCard>}
           <SetCard title="Steam" icon={Library} status={conn(saved.steam?.hasKey && saved.steam?.steamId)}
             description="Für deine Bibliothek, die Spielzeit und die Erfolge. Nexus liest nur, es kauft oder ändert nichts."
             actions={actions('steam', '/api/settings/steam', {
@@ -1677,7 +1760,7 @@ export default function Settings() {
         .catch((e) => toast(e.message, true));
       body = (
         <>
-          <SetCard title="Spotify-App" nav="App" status={conn(saved.spotify.clientId && saved.spotify.hasSecret)}
+          {isAdmin() && <SetCard title="Spotify-App" nav="App" status={conn(saved.spotify.clientId && saved.spotify.hasSecret)}
             description="Nexus spricht über eine eigene App im Spotify-Entwicklerbereich mit deinem Konto. Für die Steuerung braucht dein Konto Premium."
             actions={actions('spotify', '/api/settings/spotify', { saveOk: saved.spotify.connected ? 'Gespeichert.' : 'Gespeichert. Jetzt unten das Konto verbinden.' })}>
             <Guide open={!saved.spotify.hasSecret}>
@@ -1703,7 +1786,7 @@ export default function Settings() {
               </div>
             </div>
             <Result value={result.spotify} />
-          </SetCard>
+          </SetCard>}
           <SpotifyAccount saved={saved} onChanged={reload} />
           <SetCard title="Bewerten">
             <div className="set-rows">
@@ -1731,13 +1814,14 @@ export default function Settings() {
                 : `Verbunden als ${r.user}.${r.missingOptional.length ? ' Ohne stats.read fehlt die Flugstatistik.' : ''} Vergiss nicht zu speichern.`),
             })}>
             <div className="form-grid">
-              <Field field={{ key: 'url', label: 'AirTrail-Adresse', placeholder: 'http://192.168.1.20:3000', full: true }} value={s.airtrail.url} onChange={set('airtrail')} />
+              {isAdmin() && <Field field={{ key: 'url', label: 'AirTrail-Adresse', placeholder: 'http://192.168.1.20:3000', hint: 'Gilt für alle Benutzer, der API-Schlüssel nur für dich', full: true }} value={s.airtrail.url} onChange={set('airtrail')} />}
               <Field field={{ key: 'apiKey', label: 'API-Schlüssel', type: 'password', placeholder: secretPh(s.airtrail.hasKey), full: true }} value={s.airtrail.apiKey} onChange={set('airtrail')} />
-              <Field field={{ key: 'publicUrl', label: 'Link-Adresse (optional)', placeholder: 'https://flug.example.de', hint: 'Falls du AirTrail im Browser unter einer anderen Adresse öffnest', full: true }} value={s.airtrail.publicUrl} onChange={set('airtrail')} />
+              {isAdmin() && <Field field={{ key: 'publicUrl', label: 'Link-Adresse (optional)', placeholder: 'https://flug.example.de', hint: 'Falls du AirTrail im Browser unter einer anderen Adresse öffnest', full: true }} value={s.airtrail.publicUrl} onChange={set('airtrail')} />}
             </div>
-            <div className="set-rows">
+            {saved.own && !saved.airtrail.url && <p className="hint">Ein Admin muss zuerst die Adresse von AirTrail eintragen.</p>}
+            {isAdmin() && <div className="set-rows">
               <ToggleRow title="TLS-Zertifikat prüfen" description="Nur bei https mit gültigem Zertifikat" value={s.airtrail.verifyTls} onChange={(v) => set('airtrail')('verifyTls', v)} />
-            </div>
+            </div>}
             <Result value={result.airtrail} />
           </SetCard>
         </>
@@ -1769,7 +1853,19 @@ export default function Settings() {
       break;
 
     case 'email':
-      body = (
+      body = saved.own ? (
+        <SetCard title="Empfänger" description="Der Mailserver ist vom Admin eingerichtet. Hier steht nur, wohin deine eigenen Meldungen gehen."
+          actions={actions('smtp', '/api/settings/smtp', {
+            testLabel: 'Test-E-Mail senden', busyLabel: 'Sende…', testDisabled: !s.smtp.to || !saved.smtp.ready,
+            testOk: () => `Test-E-Mail an ${s.smtp.to} gesendet.`,
+          })}>
+          {!saved.smtp.ready && <p className="hint">Es ist noch kein Mailserver eingerichtet. Das kann nur ein Admin.</p>}
+          <div className="form-grid">
+            <Field field={{ key: 'to', label: 'E-Mail-Adresse', placeholder: 'du@example.de', full: true }} value={s.smtp.to} onChange={set('smtp')} />
+          </div>
+          <Result value={result.smtp} />
+        </SetCard>
+      ) : (
         <SetCard title="SMTP-Server" description="Für Meldungen per E-Mail. Bei Gmail, GMX oder Web.de ein App-Passwort verwenden."
           actions={actions('smtp', '/api/settings/smtp', {
             testLabel: 'Test-E-Mail senden', busyLabel: 'Sende…', testDisabled: !s.smtp.to,
@@ -1820,7 +1916,7 @@ export default function Settings() {
     case 'alerts': {
       const alertOn = (k) => !ALERT_TAB[k] || moduleOn(ALERT_TAB[k]);
       const a = (k) => (v) => set('alerts')(k, v);
-      const smtpOk = saved.smtp.host && saved.smtp.to;
+      const smtpOk = mailOk(saved);
       const ntfyOk = !!saved.ntfy.topic;
       const on = (keys) => {
         const list = keys.filter(alertOn);
@@ -1833,14 +1929,14 @@ export default function Settings() {
             <div className="set-rows">
               <ToggleRow title="Dashboard" description="Immer aktiv" value disabled onChange={() => {}} />
               <ToggleRow title="E-Mail"
-                description={smtpOk ? `An ${saved.smtp.to}` : <>SMTP ist noch nicht eingerichtet. <Link to="/settings/email">Einrichten</Link></>}
+                description={smtpOk ? `An ${saved.smtp.to}` : <>{saved.own ? 'Es ist noch kein Empfänger eingetragen.' : 'SMTP ist noch nicht eingerichtet.'} <Link to="/settings/email">Einrichten</Link></>}
                 value={s.alerts.email} onChange={a('email')} />
               <ToggleRow title="Push (ntfy)"
                 description={ntfyOk ? `Thema ${saved.ntfy.topic.slice(0, 16)}…` : <>ntfy ist noch nicht eingerichtet. <Link to="/settings/push">Einrichten</Link></>}
                 value={s.alerts.ntfy} onChange={a('ntfy')} />
             </div>
           </SetCard>
-          <SetCard title="Homelab" status={on(['serviceDown', 'guestDown', 'deviceDown', 'deviceLimits', 'deviceEvents', 'printerAlerts', 'newDevices', 'proxmoxDown', 'backupAlerts', 'diskHealth', 'loginAlerts', 'ipChange'])} description="Wenn im Homelab etwas ausfällt oder sich ändert.">
+          {isAdmin() && <SetCard title="Homelab" status={on(['serviceDown', 'guestDown', 'deviceDown', 'deviceLimits', 'deviceEvents', 'printerAlerts', 'newDevices', 'proxmoxDown', 'backupAlerts', 'diskHealth', 'loginAlerts', 'ipChange'])} description="Wenn im Homelab etwas ausfällt oder sich ändert. Gilt für alle: Im Dashboard sieht sie, wer das Modul sehen darf, E-Mail und Push gehen an Admins.">
             <div className="set-rows">
               {alertOn('serviceDown') && <ToggleRow title="Dienste" description="Dienst nicht erreichbar / wieder erreichbar" value={s.alerts.serviceDown} onChange={a('serviceDown')} />}
               {alertOn('guestDown') && <ToggleRow title="VMs und Container" description="Unerwartet gestoppt" value={s.alerts.guestDown} onChange={a('guestDown')} />}
@@ -1855,7 +1951,7 @@ export default function Settings() {
               <ToggleRow title="Anmeldungen" description="Anmeldung gesperrt / Anmeldung von neuer IP-Adresse" value={s.alerts.loginAlerts} onChange={a('loginAlerts')} />
               <ToggleRow title="Öffentliche IP" description="Öffentliche IP-Adresse hat sich geändert" value={s.alerts.ipChange} onChange={a('ipChange')} />
             </div>
-          </SetCard>
+          </SetCard>}
           {['newEpisodes', 'gameReleases'].some(alertOn) && <SetCard title="Medien" status={on(['newEpisodes', 'gameReleases'])}>
             <div className="set-rows">
               {alertOn('newEpisodes') && <ToggleRow title="Neue Folgen" description="Neue Folge einer Serie, die du schaust oder gesehen hast" value={s.alerts.newEpisodes} onChange={a('newEpisodes')} />}
@@ -1891,7 +1987,7 @@ export default function Settings() {
               )}
             </div>
           </SetCard>}
-          <SetCard title="Schwellenwerte" description="Ab wann das Dashboard warnt.">
+          {isAdmin() && <SetCard title="Schwellenwerte" description="Ab wann das Dashboard warnt, für alle Benutzer.">
             <div className="set-rows">
               <NumberRow title="Speicher-Warnung" description="Ab dieser Belegung eines Speichers" unit="%" min={1} max={100} value={s.alerts.diskThreshold} onChange={a('diskThreshold')} />
               {alertOn('deviceLimits') && (s.alerts.deviceLimits ?? true) && (
@@ -1913,7 +2009,7 @@ export default function Settings() {
               <NumberRow title="Garantie-Warnung" description="So viele Tage vor Ablauf" unit="Tage" min={0} value={s.alerts.warrantyDays} onChange={a('warrantyDays')} />
               <NumberRow title="Zertifikats-Warnung" description="So viele Tage vor Ablauf, 0 = aus" unit="Tage" min={0} value={s.alerts.certDays} onChange={a('certDays')} />
             </div>
-          </SetCard>
+          </SetCard>}
           <Result value={result.alerts} />
           {dirty('alerts') && (
             <div className="set-savebar" role="status">
@@ -1950,8 +2046,8 @@ export default function Settings() {
     case 'backup':
       body = (
         <SetCard title="Datenbank"
-          description="Lädt die Datenbank herunter: Dokumente, Rack, Inventar, Netzwerk, Dienste und Einstellungen. Hochgeladene Dateien und Bilder liegen auf dem Server im Ordner data/ und sind nicht enthalten."
-          actions={<><div className="spacer" /><a className="btn primary" href="/api/backup"><Download size={15} /> Datenbank herunterladen</a></>} />
+          description="Lädt ein Archiv mit allen Datenbanken herunter: die gemeinsame (homelab.db) und für jeden Benutzer die private (users/…/personal.db), auch mit den gespeicherten Zugangsdaten. Hochgeladene Dateien und Bilder liegen auf dem Server im Ordner data/ und sind nicht enthalten. Wie du sie zurückspielst, steht in der README."
+          actions={<><div className="spacer" /><a className="btn primary" href="/api/backup"><Download size={15} /> Datenbanken herunterladen</a></>} />
       );
       break;
 

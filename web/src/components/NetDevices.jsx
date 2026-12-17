@@ -254,7 +254,7 @@ export default function NetDevices({ devices, subnets, switchLabel, limits, onEd
         <select value={sort} onChange={(e) => setSort(e.target.value)} aria-label="Sortierung">
           {Object.entries(SORTS).map(([k, l]) => <option key={k} value={k}>Sortiert nach {l}</option>)}
         </select>
-        <button className="btn" onClick={onProfiles}><KeyRound size={15} /> SNMP-Zugänge</button>
+        <button className="btn edit-only" onClick={onProfiles}><KeyRound size={15} /> SNMP-Zugänge</button>
         <button className="btn primary" onClick={() => onEdit({})}><Plus size={16} /> Gerät</button>
       </div>
 

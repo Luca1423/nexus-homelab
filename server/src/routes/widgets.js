@@ -8,6 +8,7 @@ import { inMaintenance } from '../maintenance.js';
 import { serviceNodeWindow } from '../pvemaint.js';
 import { pve, resolveNode } from '../proxmox.js';
 import * as immich from '../immich.js';
+import { whileAllowed } from '../access.js';
 import { HA_DEFAULTS, TOGGLE_DOMAINS, haState, haSubscribe, haEntitiesChanged } from '../halive.js';
 
 export { HA_DEFAULTS };
@@ -152,14 +153,13 @@ widgetsRouter.put('/widgets/weather/location', (req, res) => {
   if (!name || !Number.isFinite(Number(lat)) || !Number.isFinite(Number(lon))) throw new HttpError(400, 'Ungültiger Ort');
   const value = { name: String(name).slice(0, 120), lat: Number(lat), lon: Number(lon) };
   setSetting('weather', value);
-  cache.delete('weather');
   res.json(value);
 });
 
 widgetsRouter.get('/widgets/weather', ah(async (req, res) => {
   const loc = getSetting('weather', WEATHER_DEFAULTS);
   if (loc.lat === null) return res.json({ location: null });
-  const data = await cached('weather', 10 * 60000, () => getJson('https://api.open-meteo.com/v1/forecast?' + new URLSearchParams({
+  const data = await cached(`weather:${loc.lat}:${loc.lon}`, 10 * 60000, () => getJson('https://api.open-meteo.com/v1/forecast?' + new URLSearchParams({
     latitude: loc.lat,
     longitude: loc.lon,
     current: 'temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m,is_day',
@@ -221,7 +221,8 @@ widgetsRouter.get('/widgets/ha/stream', (req, res) => {
   res.flushHeaders();
   const off = haSubscribe((data) => res.write(`data: ${JSON.stringify(data)}\n\n`));
   const keepAlive = setInterval(() => res.write(': ping\n\n'), 25000);
-  req.on('close', () => { clearInterval(keepAlive); off(); });
+  const release = whileAllowed(req.user.id, () => res.end());
+  res.on('close', () => { clearInterval(keepAlive); off(); release(); });
 });
 
 widgetsRouter.get('/widgets/ha/entities', ah(async (req, res) => {

@@ -24,9 +24,9 @@ Alle Bilder zeigen erfundene Beispieldaten. Kartendaten: © [OpenStreetMap-Mitwi
 
 > **Gut zu wissen**
 > - Die Oberfläche gibt es bisher nur auf Deutsch, Feiertage und Müllabfuhr nur für Deutschland.
-> - Es gibt ein einziges Konto, keine getrennten Benutzer.
+> - Es gibt mehrere [Benutzer](#benutzer) mit eigenen Daten und Rechten pro Modul. Wer Admin ist oder an den Server kommt, kann über das Backup aber an alle Daten.
 > - Nexus ist für das Heimnetz gedacht. Gib es nicht direkt ins Internet frei, sondern nutze unterwegs ein VPN.
-> - Zugangsdaten zu deinen Diensten liegen unverschlüsselt in `data/homelab.db`. Schütze den Ordner `data/` und deine Backups entsprechend.
+> - Zugangsdaten zu deinen Diensten liegen unverschlüsselt in den Datenbanken unter `data/`. Schütze den Ordner `data/` und deine Backups entsprechend.
 
 ## Installation
 
@@ -99,6 +99,20 @@ Die Android-App zeigt die Oberfläche vom Server und ist damit automatisch aktue
 | `TRUSTED_PROXIES` | – | Adresse deines eigenen Reverse-Proxys |
 | `NEXUS_SUBNET` | `172.29.71.0/24` | internes Docker-Netz |
 
+## Benutzer
+
+Unter *Einstellungen → Benutzer* legst du weitere Konten an. Für jedes Konto stellst du pro Modul ein: **Kein Zugriff**, **Ansehen** oder **Bearbeiten**. Was jemand nicht sehen darf, taucht bei ihm weder in der Seitenleiste noch in Suche, Dashboard oder Meldungen auf. Admins dürfen alles und verwalten als Einzige die Anschlüsse, Module, Backups und Konten.
+
+| Für alle gleich | Für jeden eigen |
+| --- | --- |
+| Planer, Fotos, Proxmox, Dienste, Netzwerk, Serverschrank, Inventar, Dokumentation, Home Assistant | Finanzen, Essen, Wunschliste, Reisen, Tagebuch, Filme & Serien, Spiele, Musik, Zeichnen, Briefe, dazu Dashboard, Design, Notizen und Meldungen |
+
+- **Dateien:** Jeder hat eigene Dateien. Dazu gibt es den Ordner „Gemeinsam“ für alle, die Dateien nutzen dürfen.
+- **Planer:** Aufgaben lassen sich auf „Nur für mich sichtbar“ stellen. Aufgaben aus Briefen, Reisen und Tagebuch sind immer privat.
+- **Eigene Anschlüsse:** AirTrail, Jellyfin, Steam und Spotify verbindet jeder mit seinem eigenen Konto. Für Steam braucht jeder einen eigenen Web-API-Schlüssel. Bei Spotify musst du jede weitere Person in deiner Spotify-App unter *User Management* eintragen.
+
+Beim Update von einer Version vor 1.5.0 wird das vorhandene Konto Admin und behält alle Daten. Vorher legt Nexus eine Kopie der Datenbank als `data/homelab.db.bak-before-accounts` an.
+
 ## HTTPS
 
 Nexus selbst spricht nur HTTP. Für HTTPS stellst du einen Reverse-Proxy davor (Zoraxy, Nginx Proxy Manager, Traefik, Caddy …), leitest ihn auf `http://<IP-des-Servers>` weiter und trägst seine Adresse als `TRUSTED_PROXIES` in `.env` ein, zum Beispiel `192.168.1.5/32`. Nur dann sieht Nexus die echten Client-Adressen, die es für die Anmeldesperre braucht. WebSockets müssen erlaubt sein.
@@ -107,13 +121,22 @@ Nexus selbst spricht nur HTTP. Für HTTPS stellst du einen Reverse-Proxy davor (
 
 Alles liegt im Ordner `data/`:
 
-- `homelab.db`: Datenbank mit Dokumenten, Rack, Inventar, Netzwerk, Diensten und Einstellungen
-- `files/`: hochgeladene Dateien
+- `homelab.db`: gemeinsame Datenbank mit Konten, Planer, Dokumenten, Rack, Inventar, Netzwerk, Diensten und Einstellungen
+- `users/<Nummer>/`: private Datenbank (`personal.db`) und private Dateien eines Benutzers
+- `files/`: Dateien des ersten Benutzers
+- `shared/`: der Ordner „Gemeinsam“
 - `images/`: Bilder in Dokumenten
 - `imdb.db`: IMDb-Bewertungen für *Filme & Serien*. Wird täglich neu geladen und muss nicht gesichert werden
 - `media-cache/`: zwischengespeicherte Poster (höchstens etwa 400 MB). Kann gelöscht werden
 
-Für ein Backup reicht es, den Ordner `data/` zu kopieren. Die Datenbank allein gibt es auch unter *Einstellungen → Backup*.
+Für ein Backup reicht es, den Ordner `data/` zu kopieren. Alle Datenbanken zusammen gibt es auch als Archiv unter *Einstellungen → Backup*. So spielst du es zurück, im Ordner von Nexus:
+
+```bash
+docker compose down
+find data -name "*.db-wal" -delete; find data -name "*.db-shm" -delete
+tar -xzf nexus-backup-<Datum>.tar.gz -C data
+docker compose up -d
+```
 
 ## Proxmox-API-Token
 

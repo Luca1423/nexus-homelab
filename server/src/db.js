@@ -1,15 +1,57 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import Database from 'better-sqlite3';
 import fs from 'node:fs';
 import path from 'node:path';
+import { splitDatabase } from './split.js';
 
 export const DATA_DIR = path.resolve(process.env.DATA_DIR || 'data');
-export const FILES_DIR = path.join(DATA_DIR, 'files');
 export const IMAGES_DIR = path.join(DATA_DIR, 'images');
-for (const dir of [DATA_DIR, FILES_DIR, IMAGES_DIR]) fs.mkdirSync(dir, { recursive: true });
+for (const dir of [DATA_DIR, IMAGES_DIR]) fs.mkdirSync(dir, { recursive: true });
 
-export const db = new Database(path.join(DATA_DIR, 'homelab.db'));
-db.pragma('journal_mode = WAL');
-db.pragma('foreign_keys = ON');
+// Several people can use one Nexus. What they share (homelab, planner, documentation …) is in homelab.db. What is
+// private to a person (diary, finances, trips …) is in a database of their own: users/<id>/personal.db. A query
+// for private data therefore can only ever see the data of the person it runs for; forgetting a WHERE leaks nothing.
+//
+// Code runs "as" a person inside runAs(user, fn): every request does (index.js), and background jobs loop over the
+// accounts. There `db` is the personal database with homelab.db attached as `shared`, so plain table names find
+// both. Outside of runAs `db` is homelab.db alone and the private tables do not exist.
+const BASE_FILE = path.join(DATA_DIR, 'homelab.db');
+const base = new Database(BASE_FILE);
+base.pragma('journal_mode = WAL');
+base.pragma('foreign_keys = ON');
+
+const als = new AsyncLocalStorage();
+export const currentUser = () => als.getStore() || null;
+const conn = () => { const u = currentUser(); return u ? personalDb(u.id) : base; };
+
+// statements are prepared on the connection that is current when they run, so they can be kept in constants
+const statements = new WeakMap();
+function statement(sql, fresh = false) {
+  const c = conn();
+  // `shared.` names the common database explicitly, e.g. to write to a table that is shadowed by a view (see below)
+  const text = c === base ? sql.replace(/\bshared\./g, 'main.') : sql;
+  if (fresh) return c.prepare(text);
+  let cache = statements.get(c);
+  if (!cache) statements.set(c, cache = new Map());
+  let s = cache.get(text);
+  if (!s) {
+    if (cache.size >= 800) cache.clear();
+    cache.set(text, s = c.prepare(text));
+  }
+  return s;
+}
+
+export const db = {
+  prepare: (sql) => ({
+    get: (...a) => statement(sql).get(...a),
+    all: (...a) => statement(sql).all(...a),
+    run: (...a) => statement(sql).run(...a),
+    iterate: (...a) => statement(sql, true).iterate(...a),
+  }),
+  exec: (sql) => { const c = conn(); c.exec(c === base ? sql.replace(/\bshared\./g, 'main.') : sql); statements.delete(c); },
+  pragma: (...a) => conn().pragma(...a),
+  transaction: (fn) => (...a) => conn().transaction(fn)(...a),
+};
 
 db.exec(`
 CREATE TABLE IF NOT EXISTS users (
@@ -140,9 +182,11 @@ CREATE TABLE IF NOT EXISTS rack_cables (
 `);
 
 // Columns added after the first release; older databases get them here.
-function addColumn(table, column, type) {
-  const cols = db.prepare(`PRAGMA table_info(${table})`).all();
-  if (!cols.some((c) => c.name === column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
+// `fill` runs once, right after the column was added
+export function addColumn(table, column, type, fill) {
+  if (db.prepare(`SELECT 1 FROM pragma_table_info('${table}') WHERE name = '${column}'`).get()) return;
+  db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
+  fill?.();
 }
 addColumn('rack_devices', 'model', 'TEXT');
 addColumn('rack_devices', 'port_count', 'INTEGER');
@@ -180,6 +224,11 @@ addColumn('sessions', 'created_at', 'INTEGER');
 addColumn('sessions', 'last_seen', 'INTEGER');
 addColumn('sessions', 'ip', 'TEXT');
 addColumn('sessions', 'user_agent', 'TEXT');
+// several accounts: rights as JSON { area: 'view' | 'edit' }, see access.js; alerts of a person's own modules carry its id
+addColumn('users', 'is_admin', 'INTEGER DEFAULT 0');
+addColumn('users', 'permissions', 'TEXT');
+addColumn('users', 'created_at', 'INTEGER');
+addColumn('alerts', 'user_id', 'INTEGER');
 // every login attempt; the lockout counts failures from here so it survives restarts
 db.exec(`CREATE TABLE IF NOT EXISTS login_attempts (
   id INTEGER PRIMARY KEY,
@@ -305,19 +354,182 @@ if (!db.prepare('SELECT COUNT(*) AS n FROM inventory_boards').get().n) {
   db.prepare('UPDATE inventory SET board_id = ? WHERE board_id IS NULL').run(lastInsertRowid);
 }
 
-export function getSetting(key, fallback = {}) {
-  const row = db.prepare('SELECT value FROM settings WHERE key = ?').get(key);
-  if (!row) return fallback;
-  try {
-    return { ...fallback, ...JSON.parse(row.value) };
-  } catch {
-    return fallback;
-  }
+// ---------- accounts ----------
+
+export function parseUser(row) {
+  if (!row) return null;
+  let perms = {};
+  try { perms = JSON.parse(row.permissions || '{}') || {}; } catch {}
+  return { id: row.id, username: row.username, admin: Boolean(row.is_admin), perms };
+}
+const USER_COLS = 'id, username, is_admin, permissions';
+const userRow = base.prepare(`SELECT ${USER_COLS} FROM users WHERE id = ?`);
+export const userById = (id) => parseUser(userRow.get(id));
+export const allUsers = () => base.prepare(`SELECT ${USER_COLS} FROM users ORDER BY id`).all().map(parseUser);
+
+/** run `fn` for this person (object from userById or its id); everything it starts keeps the person */
+export function runAs(user, fn) {
+  const u = typeof user === 'object' ? user : userById(user);
+  if (!u?.id) throw new Error('Unbekannter Benutzer');
+  return als.run(u, fn);
+}
+/** for middleware that loses track of the person, like multer, which answers from stream events */
+export const keepUser = (middleware) => (req, res, next) => middleware(req, res, (e) => (e ? next(e) : runAs(req.user, next)));
+/** run `fn` for nobody: only the common tables and settings */
+export const runAsSystem = (fn) => als.run(null, fn);
+
+// state that modules keep in memory, separately for each person
+const stores = [];
+export function perUser(make) {
+  const map = new Map();
+  stores.push(map);
+  return () => {
+    const id = currentUser()?.id;
+    if (!id) throw new Error('Kein Benutzer im Kontext');
+    if (!map.has(id)) map.set(id, make());
+    return map.get(id);
+  };
 }
 
+// folders: the first account keeps the ones from before there were several accounts (data/files, data/letters …)
+export const SHARED_FILES_DIR = path.join(DATA_DIR, 'shared');
+fs.mkdirSync(SHARED_FILES_DIR, { recursive: true });
+const homeDir = (id) => path.join(DATA_DIR, 'users', String(id));
+export const firstOwner = () => readShared('files_owner')?.id ?? null;
+export function userDir(name, id = currentUser()?.id) {
+  if (!id) throw new Error('Kein Benutzer im Kontext');
+  return firstOwner() === id ? path.join(DATA_DIR, name) : path.join(homeDir(id), name);
+}
+// the root of the own files; it shows the common folder as "Gemeinsam"
+export const SHARED_FOLDER = 'Gemeinsam';
+export function filesRoot() {
+  const dir = userDir('files');
+  fs.mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+// ---------- the personal databases ----------
+
+const schemas = [];
+/** tables and data fixes of a private module; runs for every personal database when it is opened */
+export const personalSchema = (fn) => { schemas.push(fn); };
+
+// alerts of a common module are shown to those who may see that module
+let seesSource = () => false;
+export const setSourceCheck = (fn) => { seesSource = fn; };
+
+const open = new Map();
+function personalDb(id) {
+  const known = open.get(id);
+  if (known) return known;
+  const user = userById(id);
+  if (!user) throw new Error('Dieses Konto gibt es nicht mehr');
+  fs.mkdirSync(homeDir(id), { recursive: true });
+  const c = new Database(path.join(homeDir(id), 'personal.db'));
+  try {
+    c.pragma('journal_mode = WAL');
+    c.pragma('foreign_keys = ON');
+    c.exec('CREATE TABLE IF NOT EXISTS user_settings (key TEXT PRIMARY KEY, value TEXT)');
+    c.prepare('ATTACH DATABASE ? AS shared').run(BASE_FILE);
+    c.function('sees_source', { deterministic: false }, (source) => (seesSource(source) ? 1 : 0));
+    // tasks and alerts that belong to somebody else do not exist here. Reading uses the plain name, writing shared.<name>
+    c.exec(`
+      CREATE TEMP VIEW tasks AS SELECT * FROM shared.tasks WHERE owner_id IS NULL OR owner_id = ${Number(id)};
+      CREATE TEMP VIEW alerts AS SELECT * FROM shared.alerts WHERE user_id = ${Number(id)} OR (user_id IS NULL AND sees_source(source));
+    `);
+    open.set(id, c);
+    als.run(user, () => { for (const fn of schemas) fn(); });
+  } catch (e) {
+    open.delete(id);
+    c.close();
+    throw e;
+  }
+  return c;
+}
+
+/** an entry under Meldungen that only this person sees */
+export const personalAlert = (source, message, level = 'ok') => db.prepare('INSERT INTO shared.alerts (ts, level, source, message, user_id) VALUES (?, ?, ?, ?, ?)')
+  .run(Date.now(), level, source, message, currentUser().id);
+
+/** forget a deleted account: memory, database and folders */
+export function dropPersonal(id) {
+  open.get(id)?.close();
+  open.delete(id);
+  for (const map of stores) map.delete(id);
+  fs.rmSync(homeDir(id), { recursive: true, force: true });
+  if (firstOwner() === id) {
+    for (const name of PRIVATE_DIRS) fs.rmSync(path.join(DATA_DIR, name), { recursive: true, force: true });
+    writeShared('files_owner', { id: null });
+  }
+}
+export const PRIVATE_DIRS = ['files', 'letters', 'drawings', 'travel-covers'];
+
+/** paths of all databases for the backup */
+export const databaseFiles = () => [
+  { name: 'homelab.db', backup: (to) => base.backup(to) },
+  ...allUsers().filter((u) => fs.existsSync(path.join(homeDir(u.id), 'personal.db')))
+    .map((u) => ({ name: `users/${u.id}/personal.db`, backup: (to) => personalDb(u.id).backup(to) })),
+];
+export const optimize = (first) => {
+  const how = first ? 'optimize=0x10002' : 'optimize';
+  base.pragma(how);
+  for (const c of open.values()) c.pragma(`main.${how}`);
+};
+
+// ---------- settings ----------
+
+// Settings of a person, by key. `true`: the whole entry; a list: only these fields, the rest is common to all.
+export const PERSONAL_SETTINGS = {
+  dashboard: true, appearance: true, dashboard_notes: true, dashboard_bookmarks: true, weather: true,
+  steam: true, jellyfin_state: true, food: true,
+  finance_reminder: true, travel_reminders: true, planner_sent: true, ntfy: true,
+  alerts: ['email', 'ntfy', 'newEpisodes', 'gameReleases', 'financeReminder', 'financeReminderDay', 'financeReminderHour', 'travelReminders', 'travelReminderHour'],
+  smtp: ['to'],
+  airtrail: ['apiKey'],
+  jellyfin: ['userId', 'userName', 'importWatched', 'autoAdd', 'pushWatched'],
+  planner: ['layers', 'summary', 'summaryHour', 'wasteReminder', 'wasteHour', 'icsToken'],
+  // everything but the registered app: tokens, account, playlist …
+  spotify: { except: ['clientId', 'clientSecret', 'redirectUri'] },
+};
+const isPersonalField = (rule, field) => rule === true || (Array.isArray(rule) ? rule.includes(field) : !rule.except.includes(field));
+export function splitSetting(key, value) {
+  const rule = PERSONAL_SETTINGS[key];
+  if (!rule) return { common: value, own: null };
+  if (rule === true) return { common: null, own: value };
+  const common = {};
+  const own = {};
+  for (const [k, v] of Object.entries(value || {})) (isPersonalField(rule, k) ? own : common)[k] = v;
+  return { common, own };
+}
+
+const parsed = (row) => { try { return row ? JSON.parse(row.value) : null; } catch { return null; } };
+const readShared = (key) => parsed(db.prepare('SELECT value FROM shared.settings WHERE key = ?').get(key));
+const readOwn = (key) => parsed(db.prepare('SELECT value FROM user_settings WHERE key = ?').get(key));
+const UPSERT = 'VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value';
+const writeShared = (key, value) => db.prepare(`INSERT INTO shared.settings (key, value) ${UPSERT}`).run(key, JSON.stringify(value));
+const writeOwn = (key, value) => db.prepare(`INSERT INTO user_settings (key, value) ${UPSERT}`).run(key, JSON.stringify(value));
+
+export function getSetting(key, fallback = {}) {
+  const common = readShared(key);
+  const own = PERSONAL_SETTINGS[key] && currentUser() ? readOwn(key) : null;
+  if (!common && !own) return fallback;
+  return { ...fallback, ...common, ...own };
+}
+
+// The common part is only written when it changes, and for a person without admin rights never
 export function setSetting(key, value) {
-  db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
-    .run(key, JSON.stringify(value));
+  const { common, own } = splitSetting(key, value);
+  const user = currentUser();
+  if (own) {
+    if (!user) throw new Error(`Einstellung ${key} gehört zu einem Benutzer`);
+    writeOwn(key, own);
+  }
+  if (common && (!PERSONAL_SETTINGS[key] || !user || user.admin)) writeShared(key, common);
+}
+
+export function dropSetting(key) {
+  if (currentUser()) db.prepare('DELETE FROM user_settings WHERE key = ?').run(key);
+  if (!PERSONAL_SETTINGS[key]) db.prepare('DELETE FROM shared.settings WHERE key = ?').run(key);
 }
 
 export const ALERT_DEFAULTS = {
@@ -357,3 +569,10 @@ export const ALERT_DEFAULTS = {
   travelReminders: true,
   travelReminderHour: 18,
 };
+
+// databases from before there were several accounts: move the private tables of the only account to its own file
+splitDatabase({ base, file: BASE_FILE, homeDir, splitSetting, PERSONAL_SETTINGS });
+
+// "Gemeinsam" is the common folder now; an own folder that already had this name gets another one
+const clash = firstOwner() && path.join(DATA_DIR, 'files', SHARED_FOLDER);
+if (clash && fs.existsSync(clash)) fs.renameSync(clash, `${clash} (privat ${new Date().toISOString().slice(0, 10)})`);

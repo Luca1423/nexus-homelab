@@ -5,6 +5,7 @@ import {
   AlertOctagon, ListTree, Home, X,
 } from 'lucide-react';
 import { api } from '../api.js';
+import { canEdit } from '../access.js';
 import Editor from '../components/Editor.jsx';
 import { toast } from '../components/ui.jsx';
 import { relative, dateTime } from '../format.js';
@@ -139,7 +140,7 @@ function DocEditor({ id, folders, onSaved, onDeleted }) {
           {doc.folder && <><ChevronRight size={13} /><span>{doc.folder}</span></>}
         </div>
         <div className="doc-head">
-          <input className="doc-title-input" value={doc.title} onChange={(e) => change({ title: e.target.value })} placeholder="Titel" />
+          <input className="doc-title-input" readOnly={!canEdit('docs')} value={doc.title} onChange={(e) => change({ title: e.target.value })} placeholder="Titel" />
           <div className="btn-group" style={{ flexWrap: 'nowrap' }}>
             <button className="btn" onClick={exportPdf} disabled={exporting}><FileDown size={15} /> {exporting ? 'Erstelle PDF…' : 'PDF'}</button>
             <button className="btn danger icon" onClick={remove} title="Löschen"><Trash2 size={15} /></button>
@@ -148,7 +149,7 @@ function DocEditor({ id, folders, onSaved, onDeleted }) {
         <div className="doc-meta">
           <label className="doc-folder-pick" title="Ordner">
             <Folder size={14} />
-            <input list="doc-folders" value={doc.folder || ''} onChange={(e) => change({ folder: e.target.value })} placeholder="Ohne Ordner" />
+            <input list="doc-folders" readOnly={!canEdit('docs')} value={doc.folder || ''} onChange={(e) => change({ folder: e.target.value })} placeholder="Ohne Ordner" />
             <datalist id="doc-folders">{folders.map((f) => <option key={f} value={f} />)}</datalist>
           </label>
           <span><Type size={13} /> {wordsText(words)} · {readMin(words)} Min. Lesezeit</span>
@@ -157,7 +158,7 @@ function DocEditor({ id, folders, onSaved, onDeleted }) {
           <span className={`badge ${status[0]}`}>{status[1]}</span>
         </div>
         <div className="card doc-body" ref={body}>
-          <Editor key={id} content={doc.content} onChange={(html) => change({ content: html })} />
+          <Editor key={id} content={doc.content} readOnly={!canEdit('docs')} onChange={(html) => change({ content: html })} />
         </div>
         <Related type="doc" id={id} title="Erwähnt in diesem Dokument" refresh={state === 'saved' ? doc.content : null} />
       </div>
@@ -204,7 +205,7 @@ function DocsHome({ docs, onCreate }) {
         </div>
       </div>
 
-      <section>
+      <section className="edit-only">
         <h2 className="ph-section">Neu aus Vorlage</h2>
         <div className="doc-templates">
           <button className="card doc-template" onClick={() => onCreate()}>

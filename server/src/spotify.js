@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { db, getSetting, setSetting } from './db.js';
+import { currentUser, db, getSetting, personalSchema, perUser, setSetting } from './db.js';
 import { HttpError } from './util.js';
 
 // Spotify Web API (development mode rules from February 2026: search max 10 per page, no batch
@@ -30,32 +30,51 @@ const SCOPES = [
 const API = process.env.SPOTIFY_API_URL || 'https://api.spotify.com/v1'; // overridable for tests
 const ACCOUNTS = process.env.SPOTIFY_ACCOUNTS_URL || 'https://accounts.spotify.com';
 
-db.exec(`
-CREATE TABLE IF NOT EXISTS music_ratings (
-  track_id TEXT PRIMARY KEY,
-  rating REAL,
-  note TEXT,
-  name TEXT NOT NULL,
-  artists TEXT,
-  album TEXT,
-  album_id TEXT,
-  image TEXT,
-  duration_ms INTEGER,
-  year INTEGER,
-  rated_at INTEGER,
-  updated_at INTEGER
-);
-CREATE INDEX IF NOT EXISTS idx_music_ratings ON music_ratings(rating);
-`);
+personalSchema(() => {
+  db.exec(`
+  CREATE TABLE IF NOT EXISTS music_ratings (
+    track_id TEXT PRIMARY KEY,
+    rating REAL,
+    note TEXT,
+    name TEXT NOT NULL,
+    artists TEXT,
+    album TEXT,
+    album_id TEXT,
+    image TEXT,
+    duration_ms INTEGER,
+    year INTEGER,
+    rated_at INTEGER,
+    updated_at INTEGER
+  );
+  CREATE INDEX IF NOT EXISTS idx_music_ratings ON music_ratings(rating);
+  CREATE TABLE IF NOT EXISTS music_lyrics (
+    track_id TEXT PRIMARY KEY,
+    synced TEXT,
+    plain TEXT,
+    instrumental INTEGER DEFAULT 0,
+    fetched_at INTEGER
+  );
+  `);
+});
 
 const cfg = () => getSetting('spotify', SPOTIFY_DEFAULTS);
+// what is kept in memory, for each account on its own
+const mem = perUser(() => ({
+  states: new Map(), // login attempts: state -> created at
+  refreshing: null, // running token refresh
+  blocked: new Map(), // after a 429: endpoint key -> until (ms)
+  player: null, // shared /me/player answer, see rawPlayer()
+  cache: new Map(), // key -> { at, value }
+  liked: new Map(), // track uri -> liked or pending lookup (asked once per song, not on every poll)
+  syncTimer: null,
+}));
 const save = (patch) => setSetting('spotify', { ...cfg(), ...patch });
 
 // ratings were 0.5–5 until 2026-11-07, now 0.5–10 (both in half steps): convert stored values once
 const toTen = (v) => (v == null ? null : Math.min(10, Math.max(1, Math.round(Number(v) * 2))));
 const validRating = (v) => Number.isInteger(v * 2) && v >= 0.5 && v <= 10;
 const fmtStars = (n) => String(n).replace('.', ',');
-(function migrateScale() {
+personalSchema(() => {
   const c = cfg();
   if (c.scale === 10) return;
   db.transaction(() => {
@@ -64,7 +83,7 @@ const fmtStars = (n) => String(n).replace('.', ',');
     if (c.playlist) patch.playlist = { ...c.playlist, min: c.playlist.min != null ? toTen(c.playlist.min) : SPOTIFY_DEFAULTS.playlist.min };
     save(patch);
   })();
-})();
+});
 
 export function publicConfig() {
   const c = cfg();
@@ -81,6 +100,8 @@ export function publicConfig() {
 
 export function mergeConfig(body) {
   const old = cfg();
+  // the registered Spotify app is the same for all accounts and belongs to the admin
+  if (!currentUser().admin) body = { likeAt: body.likeAt, redirectUri: old.redirectUri };
   const clientId = String(body.clientId ?? old.clientId).trim();
   if (clientId && !/^[0-9a-f]{32}$/i.test(clientId)) throw new HttpError(400, 'Die Client-ID besteht aus 32 Zeichen (0–9, a–f)');
   const redirectUri = String(body.redirectUri || '').trim() || SPOTIFY_DEFAULTS.redirectUri;
@@ -104,10 +125,10 @@ export const saveConfig = (body) => setSetting('spotify', mergeConfig(body));
 
 /* ---------- login ---------- */
 
-const states = new Map(); // state -> created at
 export function authUrl() {
   const c = cfg();
   if (!c.clientId || !c.clientSecret) throw new HttpError(400, 'Bitte zuerst Client-ID und Client-Secret speichern');
+  const { states } = mem();
   const now = Date.now();
   for (const [k, t] of states) if (now - t > 30 * 60000) states.delete(k);
   const state = crypto.randomBytes(12).toString('hex');
@@ -157,6 +178,7 @@ export async function connect(input) {
     if (!code) throw new HttpError(400, 'In der Adresse steht kein Anmeldecode (…?code=…)');
   }
   if (state) {
+    const { states } = mem();
     if (!states.has(state)) throw new HttpError(400, 'Diese Anmeldung gehört nicht zu diesem Portal oder ist zu alt. Bitte „Bei Spotify anmelden“ erneut klicken.');
     states.delete(state);
   }
@@ -177,26 +199,24 @@ export function disconnect() {
   save({ refreshToken: '', accessToken: '', expiresAt: 0, user: null });
 }
 
-let refreshing = null;
 async function accessToken(force = false) {
   const c = cfg();
   if (!c.refreshToken) throw new HttpError(409, 'Spotify ist nicht verbunden');
   if (!force && c.accessToken && c.expiresAt > Date.now()) return c.accessToken;
-  refreshing ||= tokenRequest({ grant_type: 'refresh_token', refresh_token: c.refreshToken }, c)
+  const m = mem();
+  m.refreshing ||= tokenRequest({ grant_type: 'refresh_token', refresh_token: c.refreshToken }, c)
     .then((t) => {
       save({ accessToken: t.access_token, expiresAt: Date.now() + (t.expires_in - 60) * 1000, ...(t.refresh_token ? { refreshToken: t.refresh_token } : {}) });
       return t.access_token;
     })
-    .finally(() => { refreshing = null; });
-  return refreshing;
+    .finally(() => { m.refreshing = null; });
+  return m.refreshing;
 }
 
 /* ---------- API calls ---------- */
 
 // After a 429 wait as long as Spotify asks, but only for that endpoint: in development mode Spotify keeps a
 // quota per endpoint (reason QUOTA_EXCEEDED), so a used-up /me/top/tracks must not block the player as well.
-const blocked = new Map(); // endpoint key -> until (ms)
-let playerCache = null; // shared /me/player answer, see rawPlayer()
 const endpointKey = (method, path) => `${method} ${path.replace(/\/[A-Za-z0-9]{22}(?=\/|$)/g, '/:id')}`;
 const waitText = (ms) => {
   const s = Math.ceil(ms / 1000);
@@ -205,9 +225,10 @@ const waitText = (ms) => {
 const rateLimited = (ms) => new HttpError(429, `Spotify bremst gerade. Bitte in ${waitText(ms)} erneut versuchen.`);
 export async function call(method, path, { query, body, retry = true } = {}) {
   const key = endpointKey(method, path);
+  const { blocked } = mem();
   const until = blocked.get(key) || 0;
   if (Date.now() < until) throw rateLimited(until - Date.now());
-  if (method !== 'GET') playerCache = null; // any command changes what /me/player reports
+  if (method !== 'GET') mem().player = null; // any command changes what /me/player reports
   const token = await accessToken();
   const qs = query ? `?${new URLSearchParams(Object.entries(query).filter(([, v]) => v != null && v !== ''))}` : '';
   let res;
@@ -306,8 +327,8 @@ const playlistCard = (p) => ({
 
 // short server-side caches so several open tabs/devices and page reloads do not each cost Spotify quota;
 // when Spotify refuses (429), the last good answer is served instead of an error
-const cache = new Map(); // key -> { at, value }
 async function cached(key, ttl, fn) {
+  const { cache } = mem();
   const hit = cache.get(key);
   if (hit && Date.now() - hit.at < ttl) return hit.value;
   try {
@@ -417,16 +438,17 @@ export async function saved(offset = 0) {
 /* ---------- player ---------- */
 
 // every open tab, the dashboard card and the app poll this; share one Spotify request between them
-const likedCache = new Map(); // track uri -> liked or pending lookup (asked once per song, not on every poll)
 function rawPlayer() {
-  if (playerCache && Date.now() - playerCache.at < 2500) return playerCache.promise;
+  const m = mem();
+  if (m.player && Date.now() - m.player.at < 2500) return m.player.promise;
   const entry = { at: Date.now(), promise: call('GET', '/me/player', { query: { additional_types: 'track' } }) };
-  entry.promise.catch(() => { if (playerCache === entry) playerCache = null; });
-  playerCache = entry;
+  entry.promise.catch(() => { if (m.player === entry) m.player = null; });
+  m.player = entry;
   return entry.promise;
 }
 
 export async function player() {
+  const { liked: likedCache } = mem();
   const p = await rawPlayer();
   if (!p) return { active: false };
   const t = p.item?.type === 'track' ? rate([track(p.item)])[0] : null;
@@ -524,7 +546,7 @@ export async function control(action, value) {
 export async function setLiked(uri, liked) {
   if (!/^spotify:track:[A-Za-z0-9]+$/.test(String(uri))) throw new HttpError(400, 'Ungültiger Song');
   await call(liked ? 'PUT' : 'DELETE', '/me/library', { query: { uris: uri } });
-  likedCache.set(uri, Boolean(liked));
+  mem().liked.set(uri, Boolean(liked));
   return { liked: Boolean(liked) };
 }
 
@@ -633,28 +655,18 @@ export function setPlaylistOptions({ min, auto }) {
 }
 
 // rating changes are collected and pushed to the playlist after a short pause
-let syncTimer = null;
 function scheduleSync(ms = 20000) {
   const p = cfg().playlist || {};
   if (!p.id || !p.auto || !cfg().refreshToken) return;
-  clearTimeout(syncTimer);
-  syncTimer = setTimeout(() => {
+  const m = mem();
+  clearTimeout(m.syncTimer);
+  m.syncTimer = setTimeout(() => {
     syncPlaylist().catch((e) => save({ playlist: { ...(cfg().playlist || {}), error: e.message } }));
   }, ms);
-  syncTimer.unref?.();
+  m.syncTimer.unref?.();
 }
 
 /* ---------- lyrics (LRCLIB, free and open, no key) ---------- */
-
-db.exec(`
-CREATE TABLE IF NOT EXISTS music_lyrics (
-  track_id TEXT PRIMARY KEY,
-  synced TEXT,
-  plain TEXT,
-  instrumental INTEGER DEFAULT 0,
-  fetched_at INTEGER
-);
-`);
 
 const LRCLIB = process.env.LRCLIB_URL || 'https://lrclib.net/api';
 const MISS_TTL = 7 * 86400000; // look again after a week when nothing was found

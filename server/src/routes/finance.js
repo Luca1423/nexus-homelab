@@ -1,5 +1,6 @@
 import express from 'express';
-import { db, getSetting, setSetting, ALERT_DEFAULTS } from '../db.js';
+import { db, getSetting, setSetting, ALERT_DEFAULTS, personalAlert, personalSchema } from '../db.js';
+import { mayWrite } from '../access.js';
 import { sendNtfy } from '../ntfy.js';
 import { sendMail } from '../mailer.js';
 import { HttpError, DATE_RE, isoDay, text } from '../util.js';
@@ -11,38 +12,40 @@ import { moduleJob } from '../modules.js';
 
 // 2026-12-15 the user cut Finanzen down to expenses with categories and asked for all old bookings to go:
 // the old tables (accounts, fixed costs, contracts, budgets, savings goals) are dropped once.
-const oldTx = db.prepare("SELECT 1 FROM pragma_table_info('fin_transactions') WHERE name = 'account_id'").get();
-if (oldTx) {
-  const fk = db.pragma('foreign_keys', { simple: true });
-  db.pragma('foreign_keys = OFF');
-  db.transaction(() => {
-    for (const t of ['journal_meals', 'trip_items', 'trip_bookings', 'trip_packing', 'trip_expenses', 'shopping_trips', 'wishes']) {
-      if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(t)
-        && db.prepare(`SELECT 1 FROM pragma_table_info('${t}') WHERE name = 'fin_tx_id'`).get()) {
-        db.prepare(`UPDATE ${t} SET fin_tx_id = NULL`).run();
+personalSchema(() => {
+  const oldTx = db.prepare("SELECT 1 FROM pragma_table_info('fin_transactions') WHERE name = 'account_id'").get();
+  if (oldTx) {
+    const fk = db.pragma('foreign_keys', { simple: true });
+    db.pragma('foreign_keys = OFF');
+    db.transaction(() => {
+      for (const t of ['journal_meals', 'trip_items', 'trip_bookings', 'trip_packing', 'trip_expenses', 'shopping_trips', 'wishes']) {
+        if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(t)
+          && db.prepare(`SELECT 1 FROM pragma_table_info('${t}') WHERE name = 'fin_tx_id'`).get()) {
+          db.prepare(`UPDATE ${t} SET fin_tx_id = NULL`).run();
+        }
       }
-    }
-    try { db.prepare("UPDATE tasks SET link_type = NULL, link_id = NULL WHERE link_type IN ('finrecurring', 'fingoal', 'contract')").run(); } catch { /* planner not set up */ }
-    for (const t of ['fin_price_log', 'fin_contracts', 'fin_goal_deposits', 'fin_goals', 'fin_budgets', 'fin_transactions', 'fin_recurring', 'fin_accounts']) {
-      db.exec(`DROP TABLE IF EXISTS ${t}`);
-    }
-  })();
-  db.pragma(`foreign_keys = ${fk ? 'ON' : 'OFF'}`);
-  console.log('Finanzen: auf reines Ausgabenbuch umgestellt, alte Tabellen entfernt');
-}
+      try { db.prepare("UPDATE shared.tasks SET link_type = NULL, link_id = NULL WHERE link_type IN ('finrecurring', 'fingoal', 'contract')").run(); } catch { /* planner not set up */ }
+      for (const t of ['fin_price_log', 'fin_contracts', 'fin_goal_deposits', 'fin_goals', 'fin_budgets', 'fin_transactions', 'fin_recurring', 'fin_accounts']) {
+        db.exec(`DROP TABLE IF EXISTS ${t}`);
+      }
+    })();
+    db.pragma(`foreign_keys = ${fk ? 'ON' : 'OFF'}`);
+    console.log('Finanzen: auf reines Ausgabenbuch umgestellt, alte Tabellen entfernt');
+  }
 
-db.exec(`
-CREATE TABLE IF NOT EXISTS fin_transactions (
-  id INTEGER PRIMARY KEY,
-  date TEXT NOT NULL,
-  amount REAL NOT NULL,
-  category TEXT,
-  payee TEXT,
-  note TEXT,
-  created_at INTEGER
-);
-CREATE INDEX IF NOT EXISTS idx_fin_tx_date ON fin_transactions(date);
-`);
+  db.exec(`
+  CREATE TABLE IF NOT EXISTS fin_transactions (
+    id INTEGER PRIMARY KEY,
+    date TEXT NOT NULL,
+    amount REAL NOT NULL,
+    category TEXT,
+    payee TEXT,
+    note TEXT,
+    created_at INTEGER
+  );
+  CREATE INDEX IF NOT EXISTS idx_fin_tx_date ON fin_transactions(date);
+  `);
+});
 
 export const financeRouter = express.Router();
 
@@ -61,6 +64,7 @@ function dateOf(v) {
 
 // one place for every module that books an expense; returns the new row id
 export function bookExpense({ date, amount, category, payee, note }) {
+  if (!mayWrite('finance')) throw new HttpError(403, 'Dir fehlt das Recht, in Finanzen zu buchen');
   return db.prepare('INSERT INTO fin_transactions (date, amount, category, payee, note, created_at) VALUES (?, ?, ?, ?, ?, ?)')
     .run(date, amount, category || null, payee || null, note || null, Date.now()).lastInsertRowid;
 }
@@ -162,7 +166,7 @@ export function reminderText(now = new Date()) {
 export async function sendReminder() {
   const settings = getSetting('alerts', ALERT_DEFAULTS);
   const message = reminderText();
-  db.prepare('INSERT INTO alerts (ts, level, source, message) VALUES (?, ?, ?, ?)').run(Date.now(), 'ok', 'Finanzen', message.split('\n')[0]);
+  personalAlert('Finanzen', message.split('\n')[0]);
   const jobs = [];
   if (settings.ntfy) jobs.push(sendNtfy('ok', 'Ausgaben eintragen', message, undefined, { tags: ['moneybag'], click: 'homelab://open/finance/transactions?add=1' }).catch((e) => console.error('ntfy fehlgeschlagen:', e.message)));
   if (settings.email) jobs.push(sendMail('[Nexus] Erinnerung: Ausgaben eintragen', `${message}\n\nNexus → Finanzen`).catch((e) => console.error('E-Mail fehlgeschlagen:', e.message)));
@@ -185,7 +189,7 @@ financeRouter.post('/finance/reminder/test', async (req, res, next) => {
 });
 
 export function startFinance() {
-  const remind = moduleJob('finance', () => { try { checkReminder(); } catch (e) { console.error('Finanzen: Erinnerung fehlgeschlagen', e); } });
+  const remind = moduleJob('finance', () => { try { checkReminder(); } catch (e) { console.error('Finanzen: Erinnerung fehlgeschlagen', e); } }, { perUser: true });
   setTimeout(remind, 30 * 1000);
   setInterval(remind, 5 * 60 * 1000);
 }

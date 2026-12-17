@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { db, getSetting, FILES_DIR } from './db.js';
+import { db, filesRoot, getSetting, SHARED_FILES_DIR, SHARED_FOLDER } from './db.js';
 import { isConfigured, overview } from './proxmox.js';
 import { moduleOn, urlFilter } from './modules.js';
 
@@ -197,7 +197,8 @@ function filesMatching(q, limit = 8) {
       if (e.isDirectory()) walk(path.join(dir, e.name), r);
     }
   };
-  try { walk(FILES_DIR, ''); } catch {}
+  try { walk(filesRoot(), ''); } catch {}
+  try { walk(SHARED_FILES_DIR, SHARED_FOLDER); } catch {}
   return hits;
 }
 

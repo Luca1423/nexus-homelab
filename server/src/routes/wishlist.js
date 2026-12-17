@@ -1,5 +1,6 @@
 import express from 'express';
-import { db, getSetting, ALERT_DEFAULTS } from '../db.js';
+import { db, getSetting, ALERT_DEFAULTS, personalSchema } from '../db.js';
+import { mayWrite } from '../access.js';
 import { HttpError, ah, isDate, isoDay, text } from '../util.js';
 import { sendNtfy } from '../ntfy.js';
 import { sendMail } from '../mailer.js';
@@ -11,8 +12,7 @@ import { moduleJob } from '../modules.js';
 // Wunschliste: things to buy some day, with the shop price watched over time. "Gekauft" books the expense
 // in Finanzen and puts the thing into the Inventar (with warranty).
 
-db.exec(`
-CREATE TABLE IF NOT EXISTS wishes (
+const WISHES = `(
   id INTEGER PRIMARY KEY,
   title TEXT NOT NULL,
   url TEXT,
@@ -33,23 +33,41 @@ CREATE TABLE IF NOT EXISTS wishes (
   bought_at TEXT,
   bought_price REAL,
   fin_tx_id INTEGER REFERENCES fin_transactions(id) ON DELETE SET NULL,
-  inventory_id INTEGER REFERENCES inventory(id) ON DELETE SET NULL,
+  inventory_id INTEGER,
   created_at INTEGER,
   updated_at INTEGER
-);
-CREATE TABLE IF NOT EXISTS wish_prices (
-  wish_id INTEGER NOT NULL REFERENCES wishes(id) ON DELETE CASCADE,
-  date TEXT NOT NULL,
-  price REAL NOT NULL,
-  PRIMARY KEY (wish_id, date)
-);
-`);
+)`;
 
-// savings goals left Finanzen on 2026-12-15; the column pointed at the dropped fin_goals table, and SQLite
-// refuses every insert or delete on a table whose foreign key names a table that is gone
-for (const col of ['goal_id', 'closed_goal']) {
-  if (db.prepare(`SELECT 1 FROM pragma_table_info('wishes') WHERE name = '${col}'`).get()) db.exec(`ALTER TABLE wishes DROP COLUMN ${col}`);
-}
+personalSchema(() => {
+  db.exec(`
+  CREATE TABLE IF NOT EXISTS wishes ${WISHES};
+  CREATE TABLE IF NOT EXISTS wish_prices (
+    wish_id INTEGER NOT NULL REFERENCES wishes(id) ON DELETE CASCADE,
+    date TEXT NOT NULL,
+    price REAL NOT NULL,
+    PRIMARY KEY (wish_id, date)
+  );
+  `);
+
+  // savings goals left Finanzen on 2026-12-15; the column pointed at the dropped fin_goals table, and SQLite
+  // refuses every insert or delete on a table whose foreign key names a table that is gone
+  for (const col of ['goal_id', 'closed_goal']) {
+    if (db.prepare(`SELECT 1 FROM pragma_table_info('wishes') WHERE name = '${col}'`).get()) db.exec(`ALTER TABLE wishes DROP COLUMN ${col}`);
+  }
+
+  // the Inventar is in the common database, and a foreign key can't point into another file
+  if (/REFERENCES\s+"?inventory/i.test(db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'wishes'").get().sql)) {
+    const cols = db.prepare("SELECT name FROM pragma_table_info('wishes')").all().map((c) => c.name).join(', ');
+    db.pragma('foreign_keys = OFF');
+    db.transaction(() => db.exec(`
+      CREATE TABLE wishes_new ${WISHES};
+      INSERT INTO wishes_new (${cols}) SELECT ${cols} FROM wishes;
+      DROP TABLE wishes;
+      ALTER TABLE wishes_new RENAME TO wishes;
+    `))();
+    db.pragma('foreign_keys = ON');
+  }
+});
 
 const STATUSES = ['open', 'bought', 'dropped'];
 const round = (n) => Math.round(n * 100) / 100;
@@ -333,22 +351,17 @@ export async function checkPrice(id, { quiet = false } = {}) {
   return one(id);
 }
 
-let running = false;
 async function watchPrices() {
-  if (running) return;
-  running = true;
-  try {
-    const due = db.prepare("SELECT id FROM wishes WHERE status = 'open' AND track = 1 AND url IS NOT NULL AND COALESCE(price_checked_at, 0) < ? ORDER BY COALESCE(price_checked_at, 0) LIMIT 30")
-      .all(Date.now() - 20 * 3600 * 1000);
-    for (const { id } of due) {
-      try { await checkPrice(id); } catch (e) { console.error(`Wunschliste: Preis von #${id} nicht lesbar –`, e.message); }
-      await new Promise((r) => setTimeout(r, 4000));
-    }
-  } finally { running = false; }
+  const due = db.prepare("SELECT id FROM wishes WHERE status = 'open' AND track = 1 AND url IS NOT NULL AND COALESCE(price_checked_at, 0) < ? ORDER BY COALESCE(price_checked_at, 0) LIMIT 30")
+    .all(Date.now() - 20 * 3600 * 1000);
+  for (const { id } of due) {
+    try { await checkPrice(id); } catch (e) { console.error(`Wunschliste: Preis von #${id} nicht lesbar –`, e.message); }
+    await new Promise((r) => setTimeout(r, 4000));
+  }
 }
 
 export function startWishlist() {
-  const run = moduleJob('wishlist', () => watchPrices().catch((e) => console.error('Wunschliste: Preisprüfung', e)));
+  const run = moduleJob('wishlist', () => watchPrices().catch((e) => console.error('Wunschliste: Preisprüfung', e)), { perUser: true });
   setTimeout(run, 3 * 60 * 1000);
   setInterval(run, 3 * 3600 * 1000);
 }
@@ -361,7 +374,7 @@ wishlistRouter.get('/wishlist', (req, res) => {
   const wishes = rows();
   const open = wishes.filter((w) => w.status === 'open');
   let boards = [];
-  try { boards = db.prepare('SELECT id, name FROM inventory_boards ORDER BY sort, id').all(); } catch {}
+  if (mayWrite('inventory')) boards = db.prepare('SELECT id, name FROM inventory_boards ORDER BY sort, id').all();
   const cats = [...new Set(wishes.map((w) => w.category).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'de'));
   res.json({
     wishes, boards, categories: cats,
@@ -427,6 +440,7 @@ wishlistRouter.post('/wishlist/:id/bought', (req, res) => {
       txId = bookExpense({ date, amount: price, category: text(b.book.category, 60) || 'Shopping', payee: shop || w.title.slice(0, 120), note: `Wunschliste: ${w.title}`.slice(0, 600) });
     }
     if (b.inventory) {
+      if (!mayWrite('inventory')) throw new HttpError(403, 'Dir fehlt das Recht, etwas ins Inventar einzutragen');
       const boardId = Number(b.inventory.board_id);
       if (!db.prepare('SELECT id FROM inventory_boards WHERE id = ?').get(boardId)) throw new HttpError(400, 'Bitte ein Inventar-Board wählen');
       const warranty = b.inventory.warranty_until ? (isDate(b.inventory.warranty_until) ? b.inventory.warranty_until : (() => { throw new HttpError(400, 'Ungültiges Garantiedatum'); })()) : null;
@@ -447,7 +461,7 @@ wishlistRouter.post('/wishlist/:id/reopen', (req, res) => {
   const undo = req.body?.undo !== false;
   db.transaction(() => {
     if (undo && w.fin_tx_id) db.prepare('DELETE FROM fin_transactions WHERE id = ?').run(w.fin_tx_id);
-    if (undo && w.inventory_id) db.prepare('DELETE FROM inventory WHERE id = ?').run(w.inventory_id);
+    if (undo && w.inventory_id && mayWrite('inventory')) db.prepare('DELETE FROM inventory WHERE id = ?').run(w.inventory_id);
     db.prepare("UPDATE wishes SET status = 'open', bought_at = NULL, bought_price = NULL, fin_tx_id = NULL, inventory_id = NULL, updated_at = ? WHERE id = ?").run(Date.now(), w.id);
   })();
   res.json(one(w.id));

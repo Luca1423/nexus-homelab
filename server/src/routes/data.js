@@ -1,5 +1,5 @@
 import express from 'express';
-import { db } from '../db.js';
+import { allUsers, db, runAs } from '../db.js';
 import { HttpError, toDb } from '../util.js';
 import { checkService, hourlyBuckets } from '../monitor.js';
 import { maintenanceInfo, normalizeWindows, inMaintenance } from '../maintenance.js';
@@ -30,7 +30,7 @@ export function update(table, id, values) {
   return db.prepare(`SELECT * FROM ${table} WHERE id = ?`).get(id);
 }
 
-function crud(path, table, fields, { orderBy = 'id', required = [], beforeUpdate, validate, afterSave } = {}) {
+function crud(path, table, fields, { orderBy = 'id', required = [], beforeUpdate, validate, afterSave, afterDelete } = {}) {
   const check = (v, partial) => {
     for (const r of required) if ((!partial || r in v) && (v[r] === null || v[r] === undefined)) throw new HttpError(400, `Feld "${r}" ist erforderlich`);
   };
@@ -54,6 +54,7 @@ function crud(path, table, fields, { orderBy = 'id', required = [], beforeUpdate
   });
   dataRouter.delete(`${path}/:id`, (req, res) => {
     db.prepare(`DELETE FROM ${table} WHERE id = ?`).run(Number(req.params.id));
+    afterDelete?.(Number(req.params.id));
     res.json({ ok: true });
   });
 }
@@ -129,6 +130,10 @@ crud('/inventory', 'inventory',
         const old = db.prepare('SELECT warranty_until FROM inventory WHERE id = ?').get(id);
         if (old && old.warranty_until !== v.warranty_until) v.warranty_notified = 0;
       }
+    },
+    // wishes are in the personal databases, where a foreign key cannot reach the inventory
+    afterDelete(id) {
+      for (const user of allUsers()) runAs(user, () => db.prepare('UPDATE wishes SET inventory_id = NULL WHERE inventory_id = ?').run(id));
     },
   });
 
@@ -454,7 +459,8 @@ dataRouter.get('/alerts', (req, res) => {
 });
 
 dataRouter.delete('/alerts', (req, res) => {
-  db.prepare('DELETE FROM alerts').run();
+  // the private ones of this person; those about the homelab are common to all and only an admin clears them
+  db.prepare('DELETE FROM shared.alerts WHERE user_id = ? OR (user_id IS NULL AND ?)').run(req.user.id, req.user.admin ? 1 : 0);
   res.json({ ok: true });
 });
 
@@ -469,10 +475,10 @@ dataRouter.get('/dashboard', (req, res) => {
     network: off.has('network') ? [] : db.prepare(`SELECT id, hostname, ip, kind, status, latency, last_change, may_be_off FROM net_devices
       WHERE monitor IN ('ping', 'snmp') ORDER BY CASE status WHEN 'down' THEN CASE may_be_off WHEN 1 THEN 4 ELSE 0 END WHEN 'warn' THEN 1 WHEN 'unknown' THEN 2 ELSE 3 END, hostname COLLATE NOCASE`).all(),
     counts: {
-      docs: db.prepare('SELECT COUNT(*) AS n FROM docs').get().n,
-      inventory: db.prepare('SELECT COUNT(*) AS n FROM inventory').get().n,
-      devices: db.prepare('SELECT COUNT(*) AS n FROM net_devices').get().n,
-      racks: db.prepare('SELECT COUNT(*) AS n FROM racks').get().n,
+      docs: off.has('docs') ? 0 : db.prepare('SELECT COUNT(*) AS n FROM docs').get().n,
+      inventory: off.has('inventory') ? 0 : db.prepare('SELECT COUNT(*) AS n FROM inventory').get().n,
+      devices: off.has('network') ? 0 : db.prepare('SELECT COUNT(*) AS n FROM net_devices').get().n,
+      racks: off.has('rack') ? 0 : db.prepare('SELECT COUNT(*) AS n FROM racks').get().n,
     },
   });
 });

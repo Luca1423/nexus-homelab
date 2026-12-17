@@ -905,7 +905,7 @@ function ShoppingView({ meta, reloadMeta, mobile }) {
               <button onClick={async () => {
                 const name = window.prompt('Name der neuen Liste (z. B. Drogerie, Baumarkt)');
                 if (!name?.trim()) return;
-                try { const l = await api.post('/api/planner/lists', { name: name.trim(), kind: 'shopping', color: '#0891b2' }); setListId(l.id); reloadMeta(); } catch (e) { toast(e.message, true); }
+                try { const l = await api.post('/api/food/lists', { name: name.trim() }); setListId(l.id); reloadMeta(); } catch (e) { toast(e.message, true); }
               }}><Plus size={15} /> Weitere Liste</button>
             </div>
           )}

@@ -1,12 +1,12 @@
 import crypto from 'node:crypto';
 import express from 'express';
-import { db, getSetting, setSetting, ALERT_DEFAULTS } from '../db.js';
+import { db, getSetting, setSetting, ALERT_DEFAULTS, addColumn, allUsers, currentUser, runAs } from '../db.js';
 import { sendNtfy } from '../ntfy.js';
 import { sendMail } from '../mailer.js';
 import { parseWindows } from '../maintenance.js';
 import { allNodeWindows } from '../pvemaint.js';
 import { HttpError, ah, isDate, isoDay, text, optDate } from '../util.js';
-import { moduleJob, urlFilter } from '../modules.js';
+import { moduleJob, moduleOn, urlFilter } from '../modules.js';
 
 // Planer: tasks in lists, own calendar events, and read-only calendar layers built from what the
 // portal already knows (fixed costs, saving goals, warranties, trips, maintenance windows), plus
@@ -79,6 +79,13 @@ CREATE TABLE IF NOT EXISTS planner_checks (
   done_at INTEGER NOT NULL
 );
 `);
+
+// The planner is common to all accounts. Tasks with an owner are the exception: only that person sees them. That is
+// so for everything linked to private data (letters, trips, diary) and for what is marked "Nur für mich".
+addColumn('tasks', 'owner_id', 'INTEGER', () => {
+  db.prepare("UPDATE tasks SET owner_id = (SELECT MIN(id) FROM users) WHERE link_type IN ('letter', 'trip', 'journal')").run();
+});
+const PRIVATE_LINKS = ['letter', 'trip', 'journal'];
 
 if (!db.prepare('SELECT id FROM task_lists LIMIT 1').get()) {
   db.prepare("INSERT INTO task_lists (name, color, icon, sort, created_at) VALUES ('Eingang', '#64748b', 'inbox', 0, ?)").run(Date.now());
@@ -334,7 +341,7 @@ export function wasteOn(from, to) {
 function listValues(b) {
   const name = text(b?.name, 60);
   if (!name) throw new HttpError(400, 'Bitte einen Namen angeben');
-  return { name, color: color(b.color), icon: text(b.icon, 30), kind: b.kind === 'shopping' ? 'shopping' : 'tasks', archived: b.archived ? 1 : 0 };
+  return { name, color: color(b.color), icon: text(b.icon, 30), archived: b.archived ? 1 : 0 };
 }
 
 function taskValues(b, prev = {}) {
@@ -351,11 +358,12 @@ function taskValues(b, prev = {}) {
   if ('parent_id' in b) {
     v.parent_id = Number(b.parent_id) || null;
     if (v.parent_id) {
-      const parent = db.prepare('SELECT id, list_id, parent_id FROM tasks WHERE id = ?').get(v.parent_id);
+      const parent = db.prepare('SELECT id, list_id, parent_id, owner_id FROM tasks WHERE id = ?').get(v.parent_id);
       if (!parent) throw new HttpError(400, 'Die übergeordnete Aufgabe gibt es nicht');
       if (parent.parent_id) throw new HttpError(400, 'Unteraufgaben können keine eigenen Unteraufgaben haben');
       if (prev.id && parent.id === prev.id) throw new HttpError(400, 'Eine Aufgabe kann nicht ihre eigene Unteraufgabe sein');
       v.list_id = parent.list_id;
+      v.owner_id = parent.owner_id;
     }
   }
   if ('notes' in b) v.notes = text(b.notes, 20000);
@@ -376,10 +384,15 @@ function taskValues(b, prev = {}) {
     v.link_id = v.link_type ? text(b.link_id, 40) : null;
     if (!v.link_id) v.link_type = null;
   }
+  // subtasks follow their parent
+  if (!v.parent_id) {
+    if ('private' in b) v.owner_id = b.private ? currentUser().id : null;
+    if (PRIVATE_LINKS.includes(v.link_type)) v.owner_id = currentUser().id;
+  }
   return v;
 }
 
-const taskRow = (t) => (t ? { ...t, repeat: parseRepeat(t.repeat) } : t);
+const taskRow = (t) => (t ? { ...t, repeat: parseRepeat(t.repeat), private: t.owner_id != null } : t);
 
 function linkTitle(type, id) {
   const q = {
@@ -392,12 +405,13 @@ function linkTitle(type, id) {
   }[type];
   try { return q ? db.prepare(q).get(id)?.t || null : null; } catch { return null; }
 }
+const LINK_MODULE = { trip: 'travel', inventory: 'inventory', service: 'services', doc: 'docs', journal: 'journal', letter: 'letters' };
 const LINK_URL = {
   trip: (id) => `/travel/${id}`, inventory: () => '/inventory', service: (id) => `/services/${id}`,
   doc: (id) => `/docs/${id}`, journal: (id) => `/journal/${id}`,
   letter: (id) => `/docs/briefe/${id}`,
 };
-const withLink = (t) => (t.link_type ? { ...t, link: { type: t.link_type, id: t.link_id, title: linkTitle(t.link_type, t.link_id), url: LINK_URL[t.link_type]?.(t.link_id) } } : t);
+const withLink = (t) => (t.link_type && moduleOn(LINK_MODULE[t.link_type]) ? { ...t, link: { type: t.link_type, id: t.link_id, title: linkTitle(t.link_type, t.link_id), url: LINK_URL[t.link_type]?.(t.link_id) } } : t);
 
 export function listsWithCounts() {
   const today = isoDay();
@@ -432,12 +446,12 @@ function setDoneInner(task, done) {
       let next = nextOccurrence(rule, base, task.due_date);
       while (next && rule.skip?.includes(next)) next = nextOccurrence(rule, next, task.due_date);
       if (next && (!rule.until || next <= rule.until)) {
-        db.prepare('UPDATE tasks SET due_date = ?, updated_at = ? WHERE id = ?').run(next, now, task.id);
-        db.prepare('UPDATE tasks SET done_at = NULL WHERE parent_id = ?').run(task.id);
+        db.prepare('UPDATE shared.tasks SET due_date = ?, updated_at = ? WHERE id = ?').run(next, now, task.id);
+        db.prepare('UPDATE shared.tasks SET done_at = NULL WHERE parent_id = ?').run(task.id);
         return;
       }
     }
-    db.prepare('UPDATE tasks SET done_at = ?, updated_at = ? WHERE id = ?').run(now, now, task.id);
+    db.prepare('UPDATE shared.tasks SET done_at = ?, updated_at = ? WHERE id = ?').run(now, now, task.id);
     return;
   }
   // undo: a repeating task goes back to the date that was just completed
@@ -445,11 +459,11 @@ function setDoneInner(task, done) {
     const last = db.prepare('SELECT * FROM task_log WHERE task_id = ? ORDER BY done_at DESC, id DESC LIMIT 1').get(task.id);
     if (!last) return;
     db.prepare('DELETE FROM task_log WHERE id = ?').run(last.id);
-    db.prepare('UPDATE tasks SET due_date = ?, updated_at = ? WHERE id = ?').run(last.due_date, now, task.id);
+    db.prepare('UPDATE shared.tasks SET due_date = ?, updated_at = ? WHERE id = ?').run(last.due_date, now, task.id);
     return;
   }
   if (rule && task.done_at) db.prepare('DELETE FROM task_log WHERE id = (SELECT id FROM task_log WHERE task_id = ? ORDER BY done_at DESC, id DESC LIMIT 1)').run(task.id);
-  db.prepare('UPDATE tasks SET done_at = NULL, updated_at = ? WHERE id = ?').run(now, task.id);
+  db.prepare('UPDATE shared.tasks SET done_at = NULL, updated_at = ? WHERE id = ?').run(now, task.id);
 }
 
 // ---------- events ----------
@@ -616,22 +630,26 @@ plannerRouter.get('/planner/lists', (req, res) => res.json(listsWithCounts()));
 plannerRouter.post('/planner/lists', (req, res) => {
   const v = listValues(req.body);
   v.sort = (db.prepare('SELECT MAX(sort) AS m FROM task_lists').get().m ?? -1) + 1;
-  const { lastInsertRowid } = db.prepare('INSERT INTO task_lists (name, color, icon, kind, archived, sort, created_at) VALUES (@name, @color, @icon, @kind, @archived, @sort, @created_at)').run({ ...v, created_at: Date.now() });
+  const { lastInsertRowid } = db.prepare('INSERT INTO task_lists (name, color, icon, archived, sort, created_at) VALUES (@name, @color, @icon, @archived, @sort, @created_at)').run({ ...v, created_at: Date.now() });
   res.json(listsWithCounts().find((l) => l.id === lastInsertRowid));
 });
 
 plannerRouter.put('/planner/lists/:id', (req, res) => {
   const id = Number(req.params.id);
   const v = listValues(req.body);
-  if (!db.prepare('UPDATE task_lists SET name = @name, color = @color, icon = @icon, kind = @kind, archived = @archived WHERE id = @id').run({ ...v, id }).changes) throw new HttpError(404, 'Liste nicht gefunden');
+  if (!db.prepare('UPDATE task_lists SET name = @name, color = @color, icon = @icon, archived = @archived WHERE id = @id').run({ ...v, id }).changes) throw new HttpError(404, 'Liste nicht gefunden');
   res.json(listsWithCounts().find((l) => l.id === id));
 });
 
 plannerRouter.delete('/planner/lists/:id', (req, res) => {
   const id = Number(req.params.id);
-  const kind = db.prepare('SELECT kind FROM task_lists WHERE id = ?').get(id)?.kind || 'tasks';
-  if (db.prepare('SELECT COUNT(*) AS n FROM task_lists WHERE kind = ?').get(kind).n <= 1) throw new HttpError(409, 'Die letzte Liste kann nicht gelöscht werden');
-  db.prepare('DELETE FROM task_lists WHERE id = ?').run(id);
+  const other = db.prepare('SELECT id FROM task_lists WHERE id != ? ORDER BY archived, sort, id LIMIT 1').get(id);
+  if (!other) throw new HttpError(409, 'Die letzte Liste kann nicht gelöscht werden');
+  db.transaction(() => {
+    // private tasks of other people are not deleted along, they move to the first remaining list
+    db.prepare('UPDATE shared.tasks SET list_id = ? WHERE list_id = ? AND owner_id IS NOT NULL AND owner_id != ?').run(other.id, id, currentUser().id);
+    db.prepare('DELETE FROM task_lists WHERE id = ?').run(id);
+  })();
   res.json({ ok: true });
 });
 
@@ -660,10 +678,10 @@ plannerRouter.post('/planner/tasks', (req, res) => {
   if (v.parent_id) v.sort = (db.prepare('SELECT MAX(sort) AS m FROM tasks WHERE parent_id = ?').get(v.parent_id).m ?? -1) + 1;
   const row = {
     list_id: v.list_id, parent_id: v.parent_id ?? null, title: v.title, notes: v.notes ?? null, due_date: v.due_date ?? null, due_time: v.due_time ?? null,
-    priority: v.priority ?? 0, repeat: v.repeat ?? null, remind: v.remind ?? null, sort: v.sort, link_type: v.link_type ?? null, link_id: v.link_id ?? null, created_at: now, updated_at: now,
+    priority: v.priority ?? 0, repeat: v.repeat ?? null, remind: v.remind ?? null, sort: v.sort, link_type: v.link_type ?? null, link_id: v.link_id ?? null, owner_id: v.owner_id ?? null, created_at: now, updated_at: now,
   };
-  const { lastInsertRowid } = db.prepare(`INSERT INTO tasks (list_id, parent_id, title, notes, due_date, due_time, priority, repeat, remind, sort, link_type, link_id, created_at, updated_at)
-    VALUES (@list_id, @parent_id, @title, @notes, @due_date, @due_time, @priority, @repeat, @remind, @sort, @link_type, @link_id, @created_at, @updated_at)`).run(row);
+  const { lastInsertRowid } = db.prepare(`INSERT INTO shared.tasks (list_id, parent_id, title, notes, due_date, due_time, priority, repeat, remind, sort, link_type, link_id, owner_id, created_at, updated_at)
+    VALUES (@list_id, @parent_id, @title, @notes, @due_date, @due_time, @priority, @repeat, @remind, @sort, @link_type, @link_id, @owner_id, @created_at, @updated_at)`).run(row);
   res.json(withLink(taskRow(db.prepare('SELECT * FROM tasks WHERE id = ?').get(lastInsertRowid))));
 });
 
@@ -673,10 +691,10 @@ plannerRouter.put('/planner/tasks/:id', (req, res) => {
   const b = req.body || {};
   const v = taskValues(b, prev);
   db.transaction(() => {
-    db.prepare(`UPDATE tasks SET list_id = @list_id, parent_id = @parent_id, title = @title, notes = @notes, due_date = @due_date, due_time = @due_time,
-      priority = @priority, repeat = @repeat, remind = @remind, link_type = @link_type, link_id = @link_id, updated_at = @updated_at WHERE id = @id`).run({ ...v, updated_at: Date.now() });
-    // subtasks follow their parent into another list
-    if (v.list_id !== prev.list_id) db.prepare('UPDATE tasks SET list_id = ? WHERE parent_id = ?').run(v.list_id, prev.id);
+    db.prepare(`UPDATE shared.tasks SET list_id = @list_id, parent_id = @parent_id, title = @title, notes = @notes, due_date = @due_date, due_time = @due_time,
+      priority = @priority, repeat = @repeat, remind = @remind, link_type = @link_type, link_id = @link_id, owner_id = @owner_id, updated_at = @updated_at WHERE id = @id`).run({ ...v, updated_at: Date.now() });
+    // subtasks follow their parent into another list and stay as private as it is
+    db.prepare('UPDATE shared.tasks SET list_id = ?, owner_id = ? WHERE parent_id = ?').run(v.list_id, v.owner_id ?? null, prev.id);
     if ('done' in b) setDone(db.prepare('SELECT * FROM tasks WHERE id = ?').get(prev.id), !!b.done);
   })();
   res.json(withLink(taskRow(db.prepare('SELECT * FROM tasks WHERE id = ?').get(prev.id))));
@@ -691,13 +709,13 @@ plannerRouter.post('/planner/tasks/:id/done', (req, res) => {
 
 plannerRouter.put('/planner/tasks-order', (req, res) => {
   const ids = Array.isArray(req.body?.ids) ? req.body.ids.map(Number) : [];
-  const upd = db.prepare('UPDATE tasks SET sort = ? WHERE id = ?');
+  const upd = db.prepare('UPDATE shared.tasks SET sort = ? WHERE id IN (SELECT id FROM tasks WHERE id = ?)');
   db.transaction(() => ids.forEach((id, i) => upd.run(i, id)))();
   res.json({ ok: true });
 });
 
 plannerRouter.delete('/planner/tasks/:id', (req, res) => {
-  db.prepare('DELETE FROM tasks WHERE id = ?').run(Number(req.params.id));
+  db.prepare('DELETE FROM shared.tasks WHERE id IN (SELECT id FROM tasks WHERE id = ?)').run(Number(req.params.id));
   res.json({ ok: true });
 });
 
@@ -705,8 +723,8 @@ plannerRouter.delete('/planner/tasks/:id', (req, res) => {
 plannerRouter.post('/planner/tasks/clear-done', (req, res) => {
   const list = Number(req.body?.list_id) || null;
   const info = list
-    ? db.prepare('DELETE FROM tasks WHERE done_at IS NOT NULL AND list_id = ?').run(list)
-    : db.prepare('DELETE FROM tasks WHERE done_at IS NOT NULL').run();
+    ? db.prepare('DELETE FROM shared.tasks WHERE id IN (SELECT id FROM tasks WHERE done_at IS NOT NULL AND list_id = ?)').run(list)
+    : db.prepare('DELETE FROM shared.tasks WHERE id IN (SELECT id FROM tasks WHERE done_at IS NOT NULL)').run();
   res.json({ deleted: info.changes });
 });
 
@@ -791,7 +809,9 @@ function publicSettings() {
 plannerRouter.get('/planner/settings', (req, res) => res.json(publicSettings()));
 
 plannerRouter.put('/planner/settings', ah(async (req, res) => {
-  const b = req.body || {};
+  const b = { ...req.body };
+  // holidays and waste collection are the same for everybody, so they are set by an admin
+  if (!currentUser().admin) { delete b.state; delete b.waste; }
   const prev = plannerSettings();
   const hour = (v, d) => Math.min(Math.max(Math.round(Number(v ?? d)), 0), 23);
   const next = {
@@ -938,12 +958,15 @@ export function icsFeed() {
 
 export const icsRouter = express.Router();
 icsRouter.get('/ics/:token.ics', (req, res) => {
-  const token = plannerSettings().icsToken;
-  const given = String(req.params.token || '');
-  const ok = token && given.length === token.length && crypto.timingSafeEqual(Buffer.from(given), Buffer.from(token));
-  if (!ok) return res.status(404).type('text/plain').send('Nicht gefunden');
+  const given = Buffer.from(String(req.params.token || ''));
+  // every person has an own feed
+  const user = allUsers().find((u) => runAs(u, () => {
+    const token = Buffer.from(plannerSettings().icsToken || '');
+    return token.length > 0 && given.length === token.length && crypto.timingSafeEqual(given, token) && moduleOn('planner');
+  }));
+  if (!user) return res.status(404).type('text/plain').send('Nicht gefunden');
   res.set({ 'Content-Type': 'text/calendar; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Disposition': 'inline; filename="nexus.ics"' });
-  res.send(icsFeed());
+  res.send(runAs(user, icsFeed));
 });
 
 // ---------- reminders ----------
@@ -1034,7 +1057,7 @@ function checkReminders(now = new Date()) {
 }
 
 export function startPlanner() {
-  const remind = moduleJob('planner', () => { try { checkReminders(); } catch (e) { console.error('Planer: Erinnerung fehlgeschlagen', e); } });
+  const remind = moduleJob('planner', () => { try { checkReminders(); } catch (e) { console.error('Planer: Erinnerung fehlgeschlagen', e); } }, { perUser: true });
   setTimeout(remind, 50 * 1000);
   setInterval(remind, 60 * 1000);
   const waste = moduleJob('planner', () => refreshWaste().catch((e) => {

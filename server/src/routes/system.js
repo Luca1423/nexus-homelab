@@ -3,7 +3,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import express from 'express';
-import { db, getSetting, setSetting, ALERT_DEFAULTS } from '../db.js';
+import { spawn } from 'node:child_process';
+import { databaseFiles, db, DATA_DIR, getSetting, setSetting, ALERT_DEFAULTS } from '../db.js';
+import { adminOnly, isAdmin } from '../access.js';
 import { ah, HttpError } from '../util.js';
 import { overview, rrd, guestConfig, guestAction, testConnection, guestInterfaces, nodeHardware, diskSmart, nodeNetwork, resolveNode, nodeName } from '../proxmox.js';
 import { backupReport, checkHealth, forgetDisk, healthSummary, ignoreBackup, withDiskHealth } from '../pvehealth.js';
@@ -206,7 +208,30 @@ systemRouter.put('/appearance', (req, res) => {
 
 const PROXMOX_DEFAULTS = { url: '', tokenId: '', secret: '', node: '', verifyTls: false };
 
+// what somebody without admin rights gets to see: the own part, and whether the admin has set up the rest
+function ownSettings() {
+  const smtp = getSetting('smtp', SMTP_DEFAULTS);
+  const ntfy = getSetting('ntfy', NTFY_DEFAULTS);
+  const air = getSetting('airtrail', airtrail.AIRTRAIL_DEFAULTS);
+  const jf = { ...jellyfin.JELLYFIN_DEFAULTS, ...getSetting('jellyfin', jellyfin.JELLYFIN_DEFAULTS) };
+  const steam = getSetting('steam', games.STEAM_DEFAULTS);
+  return {
+    own: true,
+    smtp: { to: smtp.to, ready: Boolean(smtp.host) },
+    ntfy: { ...ntfy, token: '', hasToken: Boolean(ntfy.token) },
+    alerts: getSetting('alerts', ALERT_DEFAULTS),
+    airtrail: { url: air.url, publicUrl: air.publicUrl, apiKey: '', hasKey: Boolean(air.apiKey) },
+    jellyfin: {
+      ready: Boolean(jf.url && jf.apiKey), connected: Boolean(jf.userId), userName: jf.userName || '',
+      importWatched: jf.importWatched, autoAdd: jf.autoAdd, pushWatched: jf.pushWatched,
+    },
+    steam: { steamId: steam.steamId, autoAdd: steam.autoAdd !== false, apiKey: '', hasKey: Boolean(steam.apiKey) },
+    spotify: spotify.publicConfig(),
+  };
+}
+
 function masked() {
+  if (!isAdmin()) return ownSettings();
   const proxmox = getSetting('proxmox', PROXMOX_DEFAULTS);
   const smtp = getSetting('smtp', SMTP_DEFAULTS);
   return {
@@ -285,8 +310,10 @@ function mergeJellyfin(body) {
   const userId = String(body.userId ?? old.userId ?? '').trim();
   if (userId && !/^[a-f0-9-]{32,36}$/i.test(userId)) throw new HttpError(400, 'Ungültige Benutzer-ID');
   const flag = (k) => (k in body ? Boolean(body[k]) : old[k]);
+  // without admin rights the server and the Jellyfin user stay as they are; the user is changed by signing in
+  if (!isAdmin()) return { ...old, importWatched: flag('importWatched'), autoAdd: flag('autoAdd'), pushWatched: flag('pushWatched') };
   return {
-    url, publicUrl, userId,
+    url, publicUrl, userId, userName: userId === old.userId ? old.userName : '',
     apiKey: body.apiKey ? String(body.apiKey).trim() : old.apiKey,
     verifyTls: flag('verifyTls'), importWatched: flag('importWatched'), autoAdd: flag('autoAdd'), pushWatched: flag('pushWatched'),
   };
@@ -305,6 +332,8 @@ function mergeImmich(body) {
 
 function mergeAirtrail(body) {
   const old = getSetting('airtrail', airtrail.AIRTRAIL_DEFAULTS);
+  // the server is the same for everybody, the key is the own one
+  if (!isAdmin()) body = { ...old, apiKey: body.apiKey };
   const url = String(body.url || '').trim();
   const publicUrl = String(body.publicUrl || '').trim();
   for (const u of [url, publicUrl]) if (u && !/^https?:\/\/[^\s]+$/i.test(u)) throw new HttpError(400, 'Adresse muss mit http:// oder https:// beginnen');
@@ -330,6 +359,7 @@ function mergeProxmox(body) {
 
 function mergeSmtp(body) {
   const old = getSetting('smtp', SMTP_DEFAULTS);
+  if (!isAdmin()) return { ...old, to: String(body.to || '').trim() };
   return {
     host: String(body.host || '').trim(),
     port: Number(body.port) || 587,
@@ -422,7 +452,20 @@ systemRouter.put('/settings/jellyfin', (req, res) => {
   res.json(masked());
 });
 
-systemRouter.post('/settings/jellyfin/test', ah(async (req, res) => {
+// who somebody is in Jellyfin is proven with the password there
+systemRouter.post('/settings/jellyfin/login', ah(async (req, res) => {
+  const who = await jellyfin.login(req.body?.username, req.body?.password);
+  setSetting('jellyfin', { ...jellyfin.JELLYFIN_DEFAULTS, ...getSetting('jellyfin', jellyfin.JELLYFIN_DEFAULTS), userId: who.id, userName: who.name });
+  jellyfin.sync();
+  res.json(masked());
+}));
+
+systemRouter.delete('/settings/jellyfin/login', (req, res) => {
+  setSetting('jellyfin', { ...jellyfin.JELLYFIN_DEFAULTS, ...getSetting('jellyfin', jellyfin.JELLYFIN_DEFAULTS), userId: '', userName: '' });
+  res.json(masked());
+});
+
+systemRouter.post('/settings/jellyfin/test', adminOnly, ah(async (req, res) => {
   const c = mergeJellyfin(req.body || {});
   if (!c.url || !c.apiKey) throw new HttpError(400, 'Bitte Adresse und API-Schlüssel eintragen');
   res.json(await jellyfin.testConnection(c));
@@ -523,17 +566,35 @@ systemRouter.put('/settings/alerts', (req, res) => {
 
 // ---------- Backup & system info ----------
 
-systemRouter.get('/backup', ah(async (req, res) => {
-  const tmp = path.join(os.tmpdir(), `homelab-${Date.now()}.db`);
-  await db.backup(tmp);
+// all databases as one archive: homelab.db and, for every account, users/<id>/personal.db; the folders are the same
+// as below data/, so unpacking it there restores everything
+systemRouter.get('/backup', adminOnly, ah(async (req, res) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nexus-backup-'));
+  const clean = () => fs.rm(dir, { recursive: true, force: true }, () => {});
+  try {
+    const names = [];
+    for (const { name, backup } of databaseFiles()) {
+      fs.mkdirSync(path.dirname(path.join(dir, name)), { recursive: true });
+      await backup(path.join(dir, name));
+      names.push(name);
+    }
+    await new Promise((resolve, reject) => {
+      const tar = spawn('tar', ['-czf', 'backup.tar.gz', ...names], { cwd: dir, stdio: 'ignore' });
+      tar.on('error', reject);
+      tar.on('close', (code) => (code ? reject(new Error(`tar beendet mit ${code}`)) : resolve()));
+    });
+  } catch (e) {
+    clean();
+    throw e;
+  }
   const stamp = new Date().toISOString().slice(0, 10);
-  res.download(tmp, `nexus-backup-${stamp}.db`, () => fs.rm(tmp, { force: true }, () => {}));
+  res.download(path.join(dir, 'backup.tar.gz'), `nexus-backup-${stamp}.tar.gz`, clean);
 }));
 
 systemRouter.get('/system', (req, res) => {
   let disk = null;
   try {
-    const st = fs.statfsSync(path.dirname(db.name));
+    const st = fs.statfsSync(DATA_DIR);
     disk = { total: st.blocks * st.bsize, free: st.bavail * st.bsize };
   } catch {}
   res.json({ disk, version: '1.0.0' });

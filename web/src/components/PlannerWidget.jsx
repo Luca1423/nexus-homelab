@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { AlertTriangle, CalendarCheck, Check, Clock, MapPin, Plus, Repeat } from 'lucide-react';
 import { api } from '../api.js';
+import { canEdit } from '../access.js';
 import { toast, usePoll } from './ui.jsx';
 import { CardHead, FitList } from './DashWidgets.jsx';
 import { addDays, fmtDay, relDay, todayIso } from '../planner.js';
@@ -13,7 +14,7 @@ function Row({ it, onToggle, onCheck }) {
   const open = () => navigate(it.kind === 'task' ? `/planner/tasks?task=${it.id}` : it.kind === 'event' ? `/planner?event=${it.id}&edate=${it.date}` : it.url || '/planner');
   if (it.source === 'waste') {
     return (
-      <button type="button" className={`plw-row waste ${it.done ? 'done' : ''}`} onClick={() => onCheck(it)} title="Als rausgestellt abhaken">
+      <button type="button" className={`plw-row waste ${it.done ? 'done' : ''}`} disabled={!canEdit('planner')} onClick={() => onCheck(it)} title="Als rausgestellt abhaken">
         <i className="pl-bin" style={{ background: it.color }} /><span>{it.title}</span>{it.done && <Check size={13} className="pl-ok" />}
       </button>
     );
@@ -21,7 +22,7 @@ function Row({ it, onToggle, onCheck }) {
   return (
     <div className={`plw-row ${it.kind} ${it.done ? 'done' : ''}`} onClick={open} role="button" tabIndex={0} onKeyDown={(e) => e.key === 'Enter' && open()} style={{ '--c': it.color || 'var(--accent)' }}>
       {it.kind === 'task' ? (
-        <button type="button" className={`pl-check sm ${it.done ? 'done' : ''}`} onClick={(e) => { e.stopPropagation(); onToggle(it); }} aria-label="Erledigt">
+        <button type="button" disabled={!canEdit('planner')} className={`pl-check sm ${it.done ? 'done' : ''}`} onClick={(e) => { e.stopPropagation(); onToggle(it); }} aria-label="Erledigt">
           {it.done && <Check size={10} strokeWidth={3.2} />}
         </button>
       ) : <i className="plw-bar" />}
@@ -74,7 +75,7 @@ export default function PlannerWidget({ size }) {
   return (
     <div className="card">
       <CardHead icon={CalendarCheck} title="Planer" to="/planner" linkLabel="Öffnen">
-        <Link to="/planner?add=1" className="btn sm icon ghost" title="Aufgabe erfassen" aria-label="Aufgabe erfassen"><Plus size={16} /></Link>
+        {canEdit('planner') && <Link to="/planner?add=1" className="btn sm icon ghost" title="Aufgabe erfassen" aria-label="Aufgabe erfassen"><Plus size={16} /></Link>}
       </CardHead>
       {!o ? <div className="empty"><div className="spinner" style={{ margin: '0 auto' }} /></div> : o.error ? <div className="empty">{o.error}</div> : (
         <div className="card-body plw">

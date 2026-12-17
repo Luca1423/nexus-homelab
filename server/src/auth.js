@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import express from 'express';
 import bcrypt from 'bcryptjs';
 import QRCode from 'qrcode';
-import { db } from './db.js';
+import { db, parseUser, setSetting } from './db.js';
 import { HttpError, ah } from './util.js';
 import { alert, alertSettings } from './monitor.js';
 import { askForModules, modulesPending } from './modules.js';
@@ -40,7 +40,7 @@ export function sessionUser(req) {
   const token = parseCookies(req.headers.cookie)[COOKIE];
   if (!token) return null;
   const user = db.prepare(
-    'SELECT u.id, u.username, s.rowid AS session FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token = ? AND s.expires > ?'
+    'SELECT u.id, u.username, u.is_admin, u.permissions, s.rowid AS session FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token = ? AND s.expires > ?'
   ).get(token, Date.now());
   if (!user) return null;
   // "last active" for the session list, written at most once a minute
@@ -49,7 +49,7 @@ export function sessionUser(req) {
     touched.set(token, Date.now());
     db.prepare('UPDATE sessions SET last_seen = ? WHERE token = ?').run(Date.now(), token);
   }
-  return { id: user.id, username: user.username, session: user.session };
+  return { ...parseUser(user), session: user.session };
 }
 
 function startSession(req, res, userId) {
@@ -73,7 +73,7 @@ function hasUsers() {
   return db.prepare('SELECT COUNT(*) AS n FROM users').get().n > 0;
 }
 
-function validateCredentials({ username, password }) {
+export function validateCredentials({ username, password }) {
   if (!username || typeof username !== 'string' || username.trim().length < 3) {
     throw new HttpError(400, 'Benutzername muss mindestens 3 Zeichen haben');
   }
@@ -240,14 +240,18 @@ export const authRouter = express.Router();
 
 authRouter.get('/status', (req, res) => {
   const user = sessionUser(req);
-  res.json({ setupRequired: !hasUsers(), user, chooseModules: Boolean(user) && modulesPending() });
+  res.json({ setupRequired: !hasUsers(), user, chooseModules: Boolean(user?.admin) && modulesPending() });
 });
 
 authRouter.post('/setup', ah(async (req, res) => {
   if (hasUsers()) throw new HttpError(403, 'Es existiert bereits ein Admin-Konto');
   validateCredentials(req.body);
   const hash = await bcrypt.hash(req.body.password, 12);
-  const info = db.prepare('INSERT INTO users (username, password_hash) VALUES (?, ?)').run(req.body.username.trim(), hash);
+  if (hasUsers()) throw new HttpError(403, 'Es existiert bereits ein Admin-Konto'); // a second request in the meantime
+  const info = db.prepare('INSERT INTO users (username, password_hash, is_admin, created_at) VALUES (?, ?, 1, ?)').run(req.body.username.trim(), hash, Date.now());
+  // the first account uses the folders directly below data/, see userDir() in db.js
+  setSetting('files_owner', { id: Number(info.lastInsertRowid) });
+  setSetting('accounts', { since: Date.now(), lastId: Number(info.lastInsertRowid) });
   askForModules();
   recordAttempt(req, req.body.username.trim(), true, 'setup');
   startSession(req, res, info.lastInsertRowid);
@@ -317,9 +321,11 @@ authRouter.get('/security', requireAuth, (req, res) => {
   const user = db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id);
   const sessions = db.prepare('SELECT rowid AS id, created_at, last_seen, ip, user_agent FROM sessions WHERE user_id = ? AND expires > ? ORDER BY last_seen DESC')
     .all(user.id, Date.now()).map((s) => ({ ...s, current: s.id === req.user.session }));
-  const logins = db.prepare('SELECT ts, ip, username, ok, reason FROM login_attempts ORDER BY ts DESC LIMIT 25').all();
+  // admins see every attempt, the others those with their own name
+  const mine = req.user.admin ? '' : 'AND username = @name COLLATE NOCASE';
+  const logins = db.prepare(`SELECT ts, ip, username, ok, reason FROM login_attempts WHERE 1 ${mine} ORDER BY ts DESC LIMIT 25`).all({ name: user.username });
   const since = Date.now() - 30 * 86400000;
-  const failed30 = db.prepare('SELECT COUNT(*) AS n FROM login_attempts WHERE ok = 0 AND ts > ?').get(since).n;
+  const failed30 = db.prepare(`SELECT COUNT(*) AS n FROM login_attempts WHERE ok = 0 AND ts > @since ${mine}`).get({ since, name: user.username }).n;
   res.json({
     twofactor: Boolean(user.totp_secret),
     recoveryLeft: JSON.parse(user.recovery_codes || '[]').length,

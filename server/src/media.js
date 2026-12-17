@@ -4,14 +4,14 @@ import readline from 'node:readline';
 import { Readable } from 'node:stream';
 import zlib from 'node:zlib';
 import Database from 'better-sqlite3';
-import { db, getSetting, DATA_DIR, ALERT_DEFAULTS } from './db.js';
+import { db, getSetting, personalAlert, personalSchema, DATA_DIR, ALERT_DEFAULTS } from './db.js';
 import { HttpError } from './util.js';
 import { sendMail } from './mailer.js';
 import { sendNtfy } from './ntfy.js';
 import { moduleJob } from './modules.js';
 
 // Films and series: search and details come from TMDB, ratings from the daily IMDb dataset.
-// The list of titles, the own rating and the watched episodes live in homelab.db; the IMDb ratings
+// The list of titles, the own rating and the watched episodes live in the personal database of each account; the IMDb ratings
 // (about 1.6 million rows) go to their own file so the backup of homelab.db stays small.
 
 export const TMDB_DEFAULTS = { token: '', language: 'de-DE', services: [] };
@@ -20,53 +20,55 @@ const IMDB_URL = 'https://datasets.imdbws.com/title.ratings.tsv.gz';
 
 export const STATUSES = ['watching', 'planned', 'paused', 'done', 'dropped'];
 
-db.exec(`
-CREATE TABLE IF NOT EXISTS media (
-  id INTEGER PRIMARY KEY,
-  kind TEXT NOT NULL,
-  tmdb_id INTEGER NOT NULL,
-  imdb_id TEXT,
-  title TEXT NOT NULL,
-  original_title TEXT,
-  year INTEGER,
-  poster TEXT,
-  backdrop TEXT,
-  overview TEXT,
-  genres TEXT,
-  runtime INTEGER,
-  tmdb_rating REAL,
-  show_status TEXT,
-  seasons TEXT,
-  aired INTEGER DEFAULT 0,
-  next_air TEXT,
-  status TEXT NOT NULL DEFAULT 'planned',
-  my_rating INTEGER,
-  notes TEXT,
-  added_at INTEGER,
-  updated_at INTEGER,
-  watched_at INTEGER,
-  refreshed_at INTEGER,
-  UNIQUE(kind, tmdb_id)
-);
-CREATE TABLE IF NOT EXISTS media_hidden (
-  kind TEXT NOT NULL,
-  tmdb_id INTEGER NOT NULL,
-  hidden_at INTEGER,
-  PRIMARY KEY (kind, tmdb_id)
-);
-CREATE TABLE IF NOT EXISTS media_episodes (
-  media_id INTEGER NOT NULL REFERENCES media(id) ON DELETE CASCADE,
-  season INTEGER NOT NULL,
-  episode INTEGER NOT NULL,
-  watched_at INTEGER NOT NULL,
-  PRIMARY KEY (media_id, season, episode)
-);
-`);
+personalSchema(() => {
+  db.exec(`
+  CREATE TABLE IF NOT EXISTS media (
+    id INTEGER PRIMARY KEY,
+    kind TEXT NOT NULL,
+    tmdb_id INTEGER NOT NULL,
+    imdb_id TEXT,
+    title TEXT NOT NULL,
+    original_title TEXT,
+    year INTEGER,
+    poster TEXT,
+    backdrop TEXT,
+    overview TEXT,
+    genres TEXT,
+    runtime INTEGER,
+    tmdb_rating REAL,
+    show_status TEXT,
+    seasons TEXT,
+    aired INTEGER DEFAULT 0,
+    next_air TEXT,
+    status TEXT NOT NULL DEFAULT 'planned',
+    my_rating INTEGER,
+    notes TEXT,
+    added_at INTEGER,
+    updated_at INTEGER,
+    watched_at INTEGER,
+    refreshed_at INTEGER,
+    UNIQUE(kind, tmdb_id)
+  );
+  CREATE TABLE IF NOT EXISTS media_hidden (
+    kind TEXT NOT NULL,
+    tmdb_id INTEGER NOT NULL,
+    hidden_at INTEGER,
+    PRIMARY KEY (kind, tmdb_id)
+  );
+  CREATE TABLE IF NOT EXISTS media_episodes (
+    media_id INTEGER NOT NULL REFERENCES media(id) ON DELETE CASCADE,
+    season INTEGER NOT NULL,
+    episode INTEGER NOT NULL,
+    watched_at INTEGER NOT NULL,
+    PRIMARY KEY (media_id, season, episode)
+  );
+  `);
 
-// columns added after the first version
-for (const [col, type] of [['providers', 'TEXT'], ['providers_at', 'INTEGER'], ['last_air', 'TEXT']]) {
-  if (!db.prepare('PRAGMA table_info(media)').all().some((c) => c.name === col)) db.exec(`ALTER TABLE media ADD COLUMN ${col} ${type}`);
-}
+  // columns added after the first version
+  for (const [col, type] of [['providers', 'TEXT'], ['providers_at', 'INTEGER'], ['last_air', 'TEXT']]) {
+    if (!db.prepare('PRAGMA table_info(media)').all().some((c) => c.name === col)) db.exec(`ALTER TABLE media ADD COLUMN ${col} ${type}`);
+  }
+});
 
 const idb = new Database(path.join(DATA_DIR, 'imdb.db'));
 idb.pragma('journal_mode = WAL');
@@ -474,7 +476,7 @@ function notifyEpisodes(title, count, last) {
   const message = count === 1
     ? `${title}: neue Folge ${ep}${last?.name && !/^(Folge|Episode) \d+$/.test(last.name) ? ` „${last.name}“` : ''}`
     : `${title}: ${count} neue Folgen${ep ? ` (bis ${ep})` : ''}`;
-  db.prepare('INSERT INTO alerts (ts, level, source, message) VALUES (?, ?, ?, ?)').run(Date.now(), 'ok', 'Filme & Serien', message);
+  personalAlert('Filme & Serien', message);
   console.log(`[media] ${message}`);
   if (settings.ntfy) sendNtfy('ok', count === 1 ? 'Neue Folge' : 'Neue Folgen', message, undefined, { tags: ['tv'] }).catch((e) => console.error('ntfy fehlgeschlagen:', e.message));
   if (settings.email) sendMail(`[Nexus] ${message}`, `${new Date().toLocaleString('de-DE')}\n${message}`).catch((e) => console.error('E-Mail fehlgeschlagen:', e.message));
@@ -861,7 +863,7 @@ export function startMedia() {
     if (!s.count || !s.checkedAt || Date.now() - s.checkedAt > 20 * 3600000) run(() => refreshImdb());
   }), 30000);
   setInterval(moduleJob('media', () => run(() => refreshImdb()), { onEnable: false }), 6 * 3600000);
-  const stale = moduleJob('media', () => run(refreshStale));
+  const stale = moduleJob('media', () => run(refreshStale), { perUser: true });
   setTimeout(stale, 60000);
   setInterval(stale, 3600000);
 }

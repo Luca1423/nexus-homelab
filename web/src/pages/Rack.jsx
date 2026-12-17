@@ -4,6 +4,7 @@ import {
   Plus, Pencil, Trash2, ImageDown, Server, Search, Cable, Eye, EyeOff, X, Laptop, Link2, Library as LibraryIcon, Info,
 } from 'lucide-react';
 import { api, downloadBlob } from '../api.js';
+import { canEdit } from '../access.js';
 import { Field, Modal, toast } from '../components/ui.jsx';
 import { RelatedList, useRelated } from '../components/Related.jsx';
 import { MODELS, MODEL_GROUPS, CABLE_COLORS, DEFAULT_PORTS, LEGACY_COLORS, portGroups, portList, isLight } from '../rackModels.js';
@@ -549,7 +550,7 @@ export default function Rack() {
   const [narrow, setNarrow] = useState(false);
   const [zoom, setZoom] = useState(1);
   const stageRef = useRef();
-  const [leftTab, setLeftTab] = useState('lib');
+  const [leftTab, setLeftTab] = useState(() => (canEdit('rack') ? 'lib' : 'info'));
   const wrapRef = useRef();
   const [params, setParams] = useSearchParams();
   const [editDevice, setEditDevice] = useState(null);
@@ -1053,7 +1054,7 @@ export default function Rack() {
       <div className="page-head">
         <div>
           <h1>Serverschrank</h1>
-          <div className="sub">Geräte aus der Bibliothek in den Schrank ziehen, Ports per Klick oder Ziehen verkabeln</div>
+          <div className="sub">{canEdit('rack') ? 'Geräte aus der Bibliothek in den Schrank ziehen, Ports per Klick oder Ziehen verkabeln' : 'Geräte und Verkabelung'}</div>
         </div>
         <div className="spacer" />
         {rack && <button className="btn" onClick={() => { setError(''); setEditRack({ ...rack }); }}><Pencil size={15} /> Rack bearbeiten</button>}
@@ -1093,10 +1094,10 @@ export default function Rack() {
         </div>
       ) : (
         <div className="rack-wrap" ref={wrapRef}>
-        <div className={`rack-area ${wire ? 'wiring' : ''} ${narrow ? 'narrow' : ''}`} onClick={() => { setSelectedId(null); setCableId(null); setWire(null); }}>
+        <div className={`rack-area ${canEdit('rack') ? '' : 'looking'} ${wire ? 'wiring' : ''} ${narrow ? 'narrow' : ''}`} onClick={() => { setSelectedId(null); setCableId(null); setWire(null); }}>
           {narrow ? (
             <div className="rack-left" onClick={(e) => e.stopPropagation()}>
-              <div className="seg rack-left-tabs">
+              <div className="seg rack-left-tabs edit-only">
                 <button className={leftTab === 'lib' ? 'on' : ''} onClick={() => setLeftTab('lib')}><LibraryIcon size={14} /> Bibliothek</button>
                 <button className={leftTab === 'info' ? 'on' : ''} onClick={() => setLeftTab('info')}>
                   <Info size={14} /> {selectedCable ? 'Kabel' : selected ? 'Gerät' : 'Übersicht'}
@@ -1104,7 +1105,7 @@ export default function Rack() {
               </div>
               {leftTab === 'lib' ? library : sideCard}
             </div>
-          ) : library}
+          ) : canEdit('rack') && library}
 
           <div className="card rk-stage-card">
             <div className="rk-toolbar" onClick={(e) => e.stopPropagation()}>
@@ -1113,9 +1114,13 @@ export default function Rack() {
                   <button key={k} className={view === k ? 'on' : ''} onClick={() => setView(k)}>{l}</button>
                 ))}
               </div>
-              <span className="rk-tb-sep" />
-              <span className="rk-tb-label"><Cable size={14} /> Neues Kabel</span>
-              {swatches(cableColor, (c) => { setCableColor(c); try { localStorage.setItem('hl-cable-color', c); } catch {} })}
+              {canEdit('rack') && (
+                <>
+                  <span className="rk-tb-sep" />
+                  <span className="rk-tb-label"><Cable size={14} /> Neues Kabel</span>
+                  {swatches(cableColor, (c) => { setCableColor(c); try { localStorage.setItem('hl-cable-color', c); } catch {} })}
+                </>
+              )}
               <div className="spacer" />
               <button className="btn sm" onClick={() => setShowCables(!showCables)} title={showCables ? 'Kabel ausblenden' : 'Kabel einblenden'}>
                 {showCables ? <><EyeOff size={14} /> Ausblenden</> : <><Eye size={14} /> Einblenden</>}

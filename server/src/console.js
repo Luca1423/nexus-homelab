@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import WebSocket, { WebSocketServer } from 'ws';
+import { can, whileAllowed } from './access.js';
 import { sessionUser } from './auth.js';
 import { consoleTicket, consoleUpstream } from './proxmox.js';
 
@@ -32,7 +33,7 @@ export function attachConsole(server) {
       // same-origin only, so another site can't open a console with the user's cookie
       let sameOrigin = false;
       try { sameOrigin = Boolean(req.headers.origin) && new URL(req.headers.origin).host === req.headers.host; } catch {}
-      if (!user || !session || session.user !== user.id || session.expires < Date.now() || !sameOrigin) {
+      if (!user || !can('proxmox', 'edit', user) || !session || session.user !== user.id || session.expires < Date.now() || !sameOrigin) {
         socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
         return undefined;
       }
@@ -66,6 +67,7 @@ function bridge(client, session) {
   upstream.on('error', (e) => { console.error('Konsole:', e.message); close(1011, 'Proxmox-Verbindung fehlgeschlagen'); });
   upstream.on('unexpected-response', (req, res) => { console.error('Konsole: Proxmox antwortet mit', res.statusCode); close(1011, `Proxmox ${res.statusCode}`); });
   upstream.on('close', () => close(1000));
-  client.on('close', () => close(1000));
+  const release = whileAllowed(session.user, () => close(1000));
+  client.on('close', () => { release(); close(1000); });
   client.on('error', () => close(1000));
 }

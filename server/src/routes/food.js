@@ -1,113 +1,126 @@
 import express from 'express';
-import { db, getSetting, setSetting } from '../db.js';
+import { db, getSetting, personalSchema, setSetting } from '../db.js';
+import { mayWrite } from '../access.js';
 import { HttpError, ah, isDate, isoDay, text } from '../util.js';
 import { importImage } from './files.js';
 import { bookExpense } from './finance.js';
 import { moduleOn } from '../modules.js';
 
 // Essen: recipes (with import from recipe sites), a weekly meal plan and shopping lists.
-// Shopping lists are rows in task_lists with kind 'shopping'; their items live in shopping_items.
+// Shopping lists are rows in shopping_lists, their items live in shopping_items.
 // Finishing a shopping trip books it as an expense in Finanzen; "gekocht" adds a meal to the Tagebuch.
 
-db.exec(`
-CREATE TABLE IF NOT EXISTS recipes (
-  id INTEGER PRIMARY KEY,
-  title TEXT NOT NULL,
-  description TEXT,
-  image TEXT,
-  servings REAL DEFAULT 1,
-  prep_min INTEGER,
-  cook_min INTEGER,
-  source_url TEXT,
-  tags TEXT,
-  rating INTEGER DEFAULT 0,
-  favorite INTEGER DEFAULT 0,
-  steps TEXT,
-  notes TEXT,
-  prep_note TEXT,
-  last_cooked TEXT,
-  cook_count INTEGER DEFAULT 0,
-  created_at INTEGER,
-  updated_at INTEGER
-);
-CREATE TABLE IF NOT EXISTS recipe_ingredients (
-  id INTEGER PRIMARY KEY,
-  recipe_id INTEGER NOT NULL REFERENCES recipes(id) ON DELETE CASCADE,
-  sort INTEGER DEFAULT 0,
-  amount REAL,
-  unit TEXT,
-  name TEXT NOT NULL,
-  note TEXT,
-  grp TEXT
-);
-CREATE INDEX IF NOT EXISTS idx_recipe_ingredients ON recipe_ingredients(recipe_id, sort);
-CREATE TABLE IF NOT EXISTS meal_plan (
-  id INTEGER PRIMARY KEY,
-  date TEXT NOT NULL,
-  meal TEXT NOT NULL DEFAULT 'dinner',
-  sort INTEGER DEFAULT 0,
-  recipe_id INTEGER REFERENCES recipes(id) ON DELETE SET NULL,
-  title TEXT,
-  servings REAL DEFAULT 1,
-  note TEXT,
-  cooked_at INTEGER,
-  journal_meal_id INTEGER,
-  created_at INTEGER
-);
-CREATE INDEX IF NOT EXISTS idx_meal_plan ON meal_plan(date, meal, sort);
-CREATE TABLE IF NOT EXISTS shopping_items (
-  id INTEGER PRIMARY KEY,
-  list_id INTEGER NOT NULL REFERENCES task_lists(id) ON DELETE CASCADE,
-  name TEXT NOT NULL,
-  amount REAL,
-  unit TEXT,
-  section TEXT,
-  note TEXT,
-  price REAL,
-  recipe_id INTEGER REFERENCES recipes(id) ON DELETE SET NULL,
-  checked_at INTEGER,
-  sort INTEGER DEFAULT 0,
-  created_at INTEGER
-);
-CREATE INDEX IF NOT EXISTS idx_shopping_items ON shopping_items(list_id, checked_at);
-CREATE TABLE IF NOT EXISTS shopping_trips (
-  id INTEGER PRIMARY KEY,
-  list_id INTEGER,
-  date TEXT NOT NULL,
-  store TEXT,
-  amount REAL,
-  items TEXT,
-  fin_tx_id INTEGER REFERENCES fin_transactions(id) ON DELETE SET NULL,
-  created_at INTEGER
-);
-CREATE TABLE IF NOT EXISTS pantry_staples (
-  key TEXT PRIMARY KEY,
-  name TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS food_sections (
-  key TEXT PRIMARY KEY,
-  section TEXT NOT NULL
-);
-`);
+personalSchema(() => {
+  db.exec(`
+  CREATE TABLE IF NOT EXISTS recipes (
+    id INTEGER PRIMARY KEY,
+    title TEXT NOT NULL,
+    description TEXT,
+    image TEXT,
+    servings REAL DEFAULT 1,
+    prep_min INTEGER,
+    cook_min INTEGER,
+    source_url TEXT,
+    tags TEXT,
+    rating INTEGER DEFAULT 0,
+    favorite INTEGER DEFAULT 0,
+    steps TEXT,
+    notes TEXT,
+    prep_note TEXT,
+    last_cooked TEXT,
+    cook_count INTEGER DEFAULT 0,
+    created_at INTEGER,
+    updated_at INTEGER
+  );
+  CREATE TABLE IF NOT EXISTS recipe_ingredients (
+    id INTEGER PRIMARY KEY,
+    recipe_id INTEGER NOT NULL REFERENCES recipes(id) ON DELETE CASCADE,
+    sort INTEGER DEFAULT 0,
+    amount REAL,
+    unit TEXT,
+    name TEXT NOT NULL,
+    note TEXT,
+    grp TEXT
+  );
+  CREATE INDEX IF NOT EXISTS idx_recipe_ingredients ON recipe_ingredients(recipe_id, sort);
+  CREATE TABLE IF NOT EXISTS meal_plan (
+    id INTEGER PRIMARY KEY,
+    date TEXT NOT NULL,
+    meal TEXT NOT NULL DEFAULT 'dinner',
+    sort INTEGER DEFAULT 0,
+    recipe_id INTEGER REFERENCES recipes(id) ON DELETE SET NULL,
+    title TEXT,
+    servings REAL DEFAULT 1,
+    note TEXT,
+    cooked_at INTEGER,
+    journal_meal_id INTEGER,
+    created_at INTEGER
+  );
+  CREATE INDEX IF NOT EXISTS idx_meal_plan ON meal_plan(date, meal, sort);
+  CREATE TABLE IF NOT EXISTS shopping_lists (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL,
+    color TEXT,
+    icon TEXT,
+    kind TEXT NOT NULL DEFAULT 'shopping',
+    sort INTEGER DEFAULT 0,
+    archived INTEGER DEFAULT 0,
+    created_at INTEGER
+  );
+  CREATE TABLE IF NOT EXISTS shopping_items (
+    id INTEGER PRIMARY KEY,
+    list_id INTEGER NOT NULL REFERENCES shopping_lists(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    amount REAL,
+    unit TEXT,
+    section TEXT,
+    note TEXT,
+    price REAL,
+    recipe_id INTEGER REFERENCES recipes(id) ON DELETE SET NULL,
+    checked_at INTEGER,
+    sort INTEGER DEFAULT 0,
+    created_at INTEGER
+  );
+  CREATE INDEX IF NOT EXISTS idx_shopping_items ON shopping_items(list_id, checked_at);
+  CREATE TABLE IF NOT EXISTS shopping_trips (
+    id INTEGER PRIMARY KEY,
+    list_id INTEGER,
+    date TEXT NOT NULL,
+    store TEXT,
+    amount REAL,
+    items TEXT,
+    fin_tx_id INTEGER REFERENCES fin_transactions(id) ON DELETE SET NULL,
+    created_at INTEGER
+  );
+  CREATE TABLE IF NOT EXISTS pantry_staples (
+    key TEXT PRIMARY KEY,
+    name TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS food_sections (
+    key TEXT PRIMARY KEY,
+    section TEXT NOT NULL
+  );
+  `);
 
-if (!db.prepare("SELECT id FROM task_lists WHERE kind = 'shopping' LIMIT 1").get()) {
-  const sort = (db.prepare('SELECT MAX(sort) AS m FROM task_lists').get().m ?? -1) + 1;
-  db.prepare("INSERT INTO task_lists (name, color, icon, kind, sort, created_at) VALUES ('Einkaufsliste', '#16a34a', 'cart', 'shopping', ?, ?)").run(sort, Date.now());
-}
-// the Vorrat (best-before tracking) was removed on 2026-12-15 at the user's request
-db.exec('DROP TABLE IF EXISTS pantry_items; DROP TABLE IF EXISTS pantry_log; DROP TABLE IF EXISTS pantry_habits;');
-if (!db.prepare('SELECT key FROM pantry_staples LIMIT 1').get()) {
-  const ins = db.prepare('INSERT OR IGNORE INTO pantry_staples (key, name) VALUES (?, ?)');
-  for (const n of ['Salz', 'Pfeffer', 'Wasser', 'Öl', 'Zucker']) ins.run(n.toLowerCase(), n);
-}
-// recipe stars went from 1–5 whole to 0.5–10 in half steps (2026-11-08): double the old values once.
-// The setting key guards it, never remove it.
-if (getSetting('food').ratingScale !== 10) {
-  db.transaction(() => {
-    db.prepare('UPDATE recipes SET rating = MIN(10, rating * 2) WHERE rating > 0').run();
-    setSetting('food', { ...getSetting('food'), ratingScale: 10 });
-  })();
-}
+  if (!db.prepare("SELECT id FROM shopping_lists LIMIT 1").get()) {
+    db.prepare("INSERT INTO shopping_lists (name, color, icon, created_at) VALUES ('Einkaufsliste', '#16a34a', 'cart', ?)").run(Date.now());
+  }
+  // the Vorrat (best-before tracking) was removed on 2026-12-15 at the user's request
+  db.exec('DROP TABLE IF EXISTS pantry_items; DROP TABLE IF EXISTS pantry_log; DROP TABLE IF EXISTS pantry_habits;');
+  if (!db.prepare('SELECT key FROM pantry_staples LIMIT 1').get()) {
+    const ins = db.prepare('INSERT OR IGNORE INTO pantry_staples (key, name) VALUES (?, ?)');
+    for (const n of ['Salz', 'Pfeffer', 'Wasser', 'Öl', 'Zucker']) ins.run(n.toLowerCase(), n);
+  }
+  // recipe stars went from 1–5 whole to 0.5–10 in half steps (2026-11-08): double the old values once.
+  // The setting key guards it, never remove it.
+  if (getSetting('food').ratingScale !== 10) {
+    db.transaction(() => {
+      db.prepare('UPDATE recipes SET rating = MIN(10, rating * 2) WHERE rating > 0').run();
+      setSetting('food', { ...getSetting('food'), ratingScale: 10 });
+    })();
+  }
+});
+
 // 0 = not rated, otherwise 0.5 to 10 in half steps
 const ratingValue = (v) => {
   const r = Math.round(Number(v) * 2) / 2;
@@ -433,7 +446,7 @@ async function fetchPage(raw) {
 
 // ---------- shopping ----------
 
-const shoppingList = (id) => db.prepare("SELECT * FROM task_lists WHERE id = ? AND kind = 'shopping'").get(Number(id));
+const shoppingList = (id) => db.prepare("SELECT * FROM shopping_lists WHERE id = ?").get(Number(id));
 const itemsOf = (listId) => db.prepare(`SELECT i.*, r.title AS recipe_title FROM shopping_items i LEFT JOIN recipes r ON r.id = i.recipe_id
   WHERE i.list_id = ? ORDER BY i.checked_at IS NOT NULL, i.checked_at DESC, i.sort, i.id`).all(listId);
 
@@ -505,7 +518,7 @@ export const foodRouter = express.Router();
 
 foodRouter.get('/food/meta', (req, res) => {
   const lists = db.prepare(`SELECT l.id, l.name, l.color, (SELECT COUNT(*) FROM shopping_items i WHERE i.list_id = l.id AND i.checked_at IS NULL) AS open
-    FROM task_lists l WHERE l.kind = 'shopping' AND l.archived = 0 ORDER BY l.sort, l.id`).all();
+    FROM shopping_lists l WHERE l.archived = 0 ORDER BY l.sort, l.id`).all();
   const tags = new Map();
   for (const r of db.prepare('SELECT tags FROM recipes').all()) for (const t of json(r.tags, [])) tags.set(t, (tags.get(t) || 0) + 1);
   res.json({
@@ -513,6 +526,14 @@ foodRouter.get('/food/meta', (req, res) => {
     tags: [...tags.entries()].sort((a, b) => b[1] - a[1]).map(([t]) => t),
     staples: db.prepare('SELECT name FROM pantry_staples ORDER BY name COLLATE NOCASE').all().map((s) => s.name),
   });
+});
+
+foodRouter.post('/food/lists', (req, res) => {
+  const name = text(req.body?.name, 60);
+  if (!name) throw new HttpError(400, 'Bitte einen Namen angeben');
+  const sort = (db.prepare('SELECT MAX(sort) AS m FROM shopping_lists').get().m ?? -1) + 1;
+  const { lastInsertRowid } = db.prepare("INSERT INTO shopping_lists (name, color, icon, kind, sort, created_at) VALUES (?, '#0891b2', 'cart', 'shopping', ?, ?)").run(name, sort, Date.now());
+  res.json({ id: lastInsertRowid, name });
 });
 
 foodRouter.get('/food/recipes', (req, res) => {
@@ -653,7 +674,7 @@ foodRouter.post('/food/plan/:id/cooked', (req, res) => {
   db.transaction(() => {
     if (cooked && !p.cooked_at) {
       let mealId = null;
-      if (req.body?.journal !== false && moduleOn('journal')) {
+      if (req.body?.journal !== false && moduleOn('journal') && mayWrite('journal')) {
         try {
           const title = p.recipe_id ? db.prepare('SELECT title FROM recipes WHERE id = ?').get(p.recipe_id)?.title : p.title;
           const sort = (db.prepare('SELECT MAX(sort) AS m FROM journal_meals WHERE date = ?').get(p.date).m ?? -1) + 1;
@@ -683,7 +704,7 @@ foodRouter.post('/food/plan/:id/cooked', (req, res) => {
 foodRouter.get('/food/plan/ingredients', (req, res) => {
   const from = isDate(req.query.from) ? req.query.from : isoDay();
   const to = isDate(req.query.to) ? req.query.to : from;
-  const listId = Number(req.query.list) || db.prepare("SELECT id FROM task_lists WHERE kind = 'shopping' ORDER BY sort, id LIMIT 1").get()?.id;
+  const listId = Number(req.query.list) || db.prepare("SELECT id FROM shopping_lists ORDER BY sort, id LIMIT 1").get()?.id;
   const onList = new Set(listId ? db.prepare('SELECT name FROM shopping_items WHERE list_id = ? AND checked_at IS NULL').all(listId).map((i) => keyOf(i.name)) : []);
   res.json(planIngredients(from, to).map((i) => ({ ...i, on_list: onList.has(i.key) })));
 });
@@ -765,7 +786,7 @@ foodRouter.post('/food/lists/:id/checkout', (req, res) => {
   if (!checked.length && !amount) throw new HttpError(400, 'Nichts abgehakt und kein Betrag – es gibt nichts abzuschließen');
   let txId = null;
   db.transaction(() => {
-    if (amount && b.book !== false) {
+    if (amount && b.book !== false && mayWrite('finance')) {
       const names = checked.map((i) => i.name);
       const note = `Einkauf · ${checked.length} ${checked.length === 1 ? 'Artikel' : 'Artikel'}${names.length ? `: ${names.slice(0, 12).join(', ')}${names.length > 12 ? ' …' : ''}` : ''}`.slice(0, 600);
       txId = bookExpense({ date, amount: round(amount), category: text(b.category, 60) || 'Lebensmittel', payee: store || list.name, note });
@@ -778,7 +799,7 @@ foodRouter.post('/food/lists/:id/checkout', (req, res) => {
 });
 
 foodRouter.get('/food/trips', (req, res) => {
-  const rows = db.prepare('SELECT t.*, l.name AS list_name FROM shopping_trips t LEFT JOIN task_lists l ON l.id = t.list_id ORDER BY t.date DESC, t.id DESC LIMIT 60').all();
+  const rows = db.prepare('SELECT t.*, l.name AS list_name FROM shopping_trips t LEFT JOIN shopping_lists l ON l.id = t.list_id ORDER BY t.date DESC, t.id DESC LIMIT 60').all();
   res.json(rows.map((t) => ({ ...t, items: json(t.items, []) })));
 });
 

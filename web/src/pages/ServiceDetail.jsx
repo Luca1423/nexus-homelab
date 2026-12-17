@@ -107,7 +107,7 @@ export default function ServiceDetail() {
         </div>
         <div className="spacer" />
         <div className="btn-group">
-          {s.url && <button className="btn primary" onClick={() => openService(s, navigate)}><ExternalLink size={15} /> Öffnen</button>}
+          {s.url && <button className="btn primary" data-view onClick={() => openService(s, navigate)}><ExternalLink size={15} /> Öffnen</button>}
           {checked && !s.paused && <button className="btn" onClick={checkNow} disabled={busy}><RefreshCw size={15} className={busy ? 'spin' : ''} /> Prüfen</button>}
           {checked && (
             <button className="btn" onClick={togglePause} title="Während der Wartung laufen keine Checks und es gibt keine Meldungen">

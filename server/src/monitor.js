@@ -2,7 +2,7 @@ import net from 'node:net';
 import tls from 'node:tls';
 import { spawn } from 'node:child_process';
 import { Agent, request } from 'undici';
-import { db, getSetting, setSetting, ALERT_DEFAULTS } from './db.js';
+import { allUsers, db, getSetting, optimize, runAs, setSetting, ALERT_DEFAULTS } from './db.js';
 import { sendMail } from './mailer.js';
 import { sendNtfy } from './ntfy.js';
 import { isConfigured, overview } from './proxmox.js';
@@ -23,17 +23,22 @@ export function alertSettings() {
 
 // `ref` names the entry the alert is about, e.g. "netdevice:3", so its page can list it
 export function alert(level, source, message, ref = null) {
-  db.prepare('INSERT INTO alerts (ts, level, source, message, ref) VALUES (?, ?, ?, ?, ?)').run(Date.now(), level, source, message, ref);
+  db.prepare('INSERT INTO shared.alerts (ts, level, source, message, ref) VALUES (?, ?, ?, ?, ?)').run(Date.now(), level, source, message, ref);
   console.log(`[alert:${level}] ${source}: ${message}`);
-  const settings = alertSettings();
   const prefix = level === 'ok' ? 'OK' : level === 'warning' ? 'Warnung' : 'Fehler';
-  if (settings.email) {
-    sendMail(`[Nexus] ${prefix}: ${message}`, `${new Date().toLocaleString('de-DE')}\n${source}: ${message}`)
-      .catch((e) => console.error('E-Mail fehlgeschlagen:', e.message));
-  }
-  if (settings.ntfy) {
-    sendNtfy(level, `Nexus ${prefix}: ${source}`, message)
-      .catch((e) => console.error('ntfy fehlgeschlagen:', e.message));
+  // alerts about the homelab go to every admin, through the channels each of them has switched on
+  for (const admin of allUsers().filter((u) => u.admin)) {
+    runAs(admin, () => {
+      const settings = alertSettings();
+      if (settings.email) {
+        sendMail(`[Nexus] ${prefix}: ${message}`, `${new Date().toLocaleString('de-DE')}\n${source}: ${message}`)
+          .catch((e) => console.error('E-Mail fehlgeschlagen:', e.message));
+      }
+      if (settings.ntfy) {
+        sendNtfy(level, `Nexus ${prefix}: ${source}`, message)
+          .catch((e) => console.error('ntfy fehlgeschlagen:', e.message));
+      }
+    });
   }
 }
 
@@ -454,7 +459,7 @@ function housekeeping() {
   db.prepare('DELETE FROM sessions WHERE expires < ?').run(now);
   db.prepare('DELETE FROM login_attempts WHERE ts < ?').run(now - 90 * 86400000);
   // keeps SQLite's table statistics current so it picks the right index (all tables once after start, then as needed)
-  db.pragma(optimized ? 'optimize' : 'optimize=0x10002');
+  optimize(!optimized);
   optimized = true;
 }
 

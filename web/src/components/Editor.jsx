@@ -34,9 +34,10 @@ async function insertImages(view, files, pos) {
 const imageFiles = (list) => [...(list || [])].filter((f) => f.type.startsWith('image/'));
 
 // minimal: a slimmer toolbar for writing prose (no code, tables or H1), used by the diary
-export default function Editor({ content, onChange, placeholder, minimal = false }) {
+export default function Editor({ content, onChange, placeholder, minimal = false, readOnly = false }) {
   const fileInput = useRef();
   const editor = useEditor({
+    editable: !readOnly,
     extensions: [
       StarterKit,
       Underline,
@@ -90,7 +91,7 @@ export default function Editor({ content, onChange, placeholder, minimal = false
 
   return (
     <div>
-      <div className="toolbar">
+      <div className="toolbar" hidden={readOnly}>
         {btn('Fett', Bold, () => chain().toggleBold().run(), editor.isActive('bold'))}
         {btn('Kursiv', Italic, () => chain().toggleItalic().run(), editor.isActive('italic'))}
         {btn('Unterstrichen', UnderlineIcon, () => chain().toggleUnderline().run(), editor.isActive('underline'))}

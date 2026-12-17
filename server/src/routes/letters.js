@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import express from 'express';
 import multer from 'multer';
-import { db, DATA_DIR, FILES_DIR } from '../db.js';
+import { allUsers, currentUser, db, filesRoot, keepUser, personalSchema, runAs, userDir } from '../db.js';
 import { HttpError, ah, isoDay, text, optDate } from '../util.js';
 // planner.js creates its tables (tasks, task_lists) on import; ours refer to them
 import './planner.js';
@@ -14,36 +14,39 @@ import './planner.js';
 // poppler (pdftoppm/pdftotext) and tesseract, which run in the background one letter at a time.
 // A deadline creates a task in the Planer (link_type 'letter'); finishing either side finishes the other.
 
-db.exec(`
-CREATE TABLE IF NOT EXISTS letters (
-  id INTEGER PRIMARY KEY,
-  title TEXT NOT NULL,
-  sender TEXT,
-  category TEXT,
-  letter_date TEXT,
-  received_date TEXT,
-  due_date TEXT,
-  remind INTEGER,
-  status TEXT NOT NULL DEFAULT 'open',
-  notes TEXT,
-  file TEXT,
-  pages INTEGER DEFAULT 0,
-  size INTEGER DEFAULT 0,
-  stamp INTEGER,
-  ocr_state TEXT DEFAULT 'pending',
-  ocr_text TEXT,
-  ocr_error TEXT,
-  date_guess TEXT,
-  task_id INTEGER,
-  created_at INTEGER,
-  updated_at INTEGER
-);
-CREATE INDEX IF NOT EXISTS idx_letters_date ON letters(received_date);
-`);
+personalSchema(() => {
+  db.exec(`
+  CREATE TABLE IF NOT EXISTS letters (
+    id INTEGER PRIMARY KEY,
+    title TEXT NOT NULL,
+    sender TEXT,
+    category TEXT,
+    letter_date TEXT,
+    received_date TEXT,
+    due_date TEXT,
+    remind INTEGER,
+    status TEXT NOT NULL DEFAULT 'open',
+    notes TEXT,
+    file TEXT,
+    pages INTEGER DEFAULT 0,
+    size INTEGER DEFAULT 0,
+    stamp INTEGER,
+    ocr_state TEXT DEFAULT 'pending',
+    ocr_text TEXT,
+    ocr_error TEXT,
+    date_guess TEXT,
+    task_id INTEGER,
+    created_at INTEGER,
+    updated_at INTEGER
+  );
+  CREATE INDEX IF NOT EXISTS idx_letters_date ON letters(received_date);
+  `);
+  // interrupted by a restart
+  db.prepare("UPDATE letters SET ocr_state = 'pending' WHERE ocr_state = 'running'").run();
+});
 
 export const lettersRouter = express.Router();
 
-const CACHE_DIR = path.join(DATA_DIR, 'letters');
 const ROOT = 'Briefe';
 const MAX_PAGES = 40;
 const OCR_PAGES = 15;
@@ -129,8 +132,9 @@ export function pdfFromJpegs(images, title) {
 // ---------- file placement ----------
 
 const absPath = (rel) => {
-  const full = path.resolve(FILES_DIR, `.${path.sep}${rel}`);
-  if (!full.startsWith(FILES_DIR + path.sep)) throw new HttpError(400, 'Ungültiger Pfad');
+  const root = filesRoot();
+  const full = path.resolve(root, `.${path.sep}${rel}`);
+  if (!full.startsWith(root + path.sep)) throw new HttpError(400, 'Ungültiger Pfad');
   return full;
 };
 const fileOf = (l) => {
@@ -154,7 +158,7 @@ function uniqueIn(dir, stem, ext, keep) {
 // writes a new PDF, or moves the current one when date, sender or subject changed
 function placeFile(l, buf) {
   const { folder, name } = wantedName(l);
-  const dir = path.join(FILES_DIR, folder);
+  const dir = path.join(filesRoot(), folder);
   fs.mkdirSync(dir, { recursive: true });
   const current = fileOf(l);
   const target = path.join(dir, uniqueIn(dir, name, '.pdf', current));
@@ -166,10 +170,10 @@ function placeFile(l, buf) {
   } else if (!current) {
     return l.file;
   }
-  return path.relative(FILES_DIR, target).split(path.sep).join('/');
+  return path.relative(filesRoot(), target).split(path.sep).join('/');
 }
 
-const cacheDir = (id) => path.join(CACHE_DIR, String(Number(id)));
+const cacheDir = (id) => path.join(userDir('letters'), String(Number(id)));
 const clearCache = (id) => fs.rmSync(cacheDir(id), { recursive: true, force: true });
 
 // ---------- page previews ----------
@@ -250,33 +254,42 @@ async function ocrLetter(l) {
   }
 }
 
+// one letter at a time, also across the accounts: text recognition needs the whole processor
 let ocrBusy = false;
+let ocrAgain = false;
 async function ocrQueue() {
+  ocrAgain = true;
   if (ocrBusy) return;
   ocrBusy = true;
   try {
-    for (;;) {
-      const l = db.prepare("SELECT * FROM letters WHERE ocr_state = 'pending' ORDER BY id LIMIT 1").get();
-      if (!l) break;
-      db.prepare("UPDATE letters SET ocr_state = 'running', ocr_error = NULL WHERE id = ?").run(l.id);
-      try {
-        const txt = (await ocrLetter(l)).slice(0, 400000);
-        const still = db.prepare('SELECT stamp FROM letters WHERE id = ?').get(l.id);
-        // replaced or deleted meanwhile: the new file gets its own run
-        if (!still || still.stamp !== l.stamp) continue;
-        db.prepare("UPDATE letters SET ocr_state = 'done', ocr_text = ?, date_guess = ? WHERE id = ?").run(txt, guessDate(txt.slice(0, 4000)), l.id);
-      } catch (e) {
-        console.error(`Brief ${l.id}: Texterkennung fehlgeschlagen:`, e.message);
-        db.prepare("UPDATE letters SET ocr_state = CASE WHEN stamp = ? THEN 'failed' ELSE ocr_state END, ocr_error = ? WHERE id = ?").run(l.stamp, String(e.message).slice(0, 300), l.id);
-      }
+    while (ocrAgain) {
+      ocrAgain = false;
+      for (const user of allUsers()) await runAs(user, ocrLetters);
     }
   } finally {
     ocrBusy = false;
   }
 }
 
+async function ocrLetters() {
+  for (;;) {
+    const l = db.prepare("SELECT * FROM letters WHERE ocr_state = 'pending' ORDER BY id LIMIT 1").get();
+    if (!l) break;
+    db.prepare("UPDATE letters SET ocr_state = 'running', ocr_error = NULL WHERE id = ?").run(l.id);
+    try {
+      const txt = (await ocrLetter(l)).slice(0, 400000);
+      const still = db.prepare('SELECT stamp FROM letters WHERE id = ?').get(l.id);
+      // replaced or deleted meanwhile: the new file gets its own run
+      if (!still || still.stamp !== l.stamp) continue;
+      db.prepare("UPDATE letters SET ocr_state = 'done', ocr_text = ?, date_guess = ? WHERE id = ?").run(txt, guessDate(txt.slice(0, 4000)), l.id);
+    } catch (e) {
+      console.error(`Brief ${l.id}: Texterkennung fehlgeschlagen:`, e.message);
+      db.prepare("UPDATE letters SET ocr_state = CASE WHEN stamp = ? THEN 'failed' ELSE ocr_state END, ocr_error = ? WHERE id = ?").run(l.stamp, String(e.message).slice(0, 300), l.id);
+    }
+  }
+}
+
 export function startLetters() {
-  db.prepare("UPDATE letters SET ocr_state = 'pending' WHERE ocr_state = 'running'").run();
   ocrQueue().catch((e) => console.error('Briefe: OCR-Warteschlange', e));
 }
 
@@ -288,22 +301,22 @@ function syncTask(l) {
   const task = l.task_id ? db.prepare('SELECT * FROM tasks WHERE id = ?').get(l.task_id) : null;
   const now = Date.now();
   if (!l.due_date || (!task && l.status === 'done')) {
-    if (task && !task.done_at) db.prepare('DELETE FROM tasks WHERE id = ?').run(task.id);
+    if (task && !task.done_at) db.prepare('DELETE FROM shared.tasks WHERE id = ?').run(task.id);
     if (l.task_id) db.prepare('UPDATE letters SET task_id = NULL WHERE id = ?').run(l.id);
     return;
   }
   const notes = [l.sender && `Absender: ${l.sender}`, l.letter_date && `Brief vom ${l.letter_date.split('-').reverse().join('.')}`, 'Brief in Nexus: Dokumente → Briefe'].filter(Boolean).join('\n');
   const doneAt = l.status === 'done' ? (task?.done_at || now) : null;
   if (task) {
-    db.prepare('UPDATE tasks SET title = ?, notes = ?, due_date = ?, due_time = NULL, remind = ?, done_at = ?, link_type = ?, link_id = ?, updated_at = ? WHERE id = ?')
+    db.prepare('UPDATE shared.tasks SET title = ?, notes = ?, due_date = ?, due_time = NULL, remind = ?, done_at = ?, link_type = ?, link_id = ?, updated_at = ? WHERE id = ?')
       .run(taskTitle(l), notes, l.due_date, l.remind, doneAt, 'letter', String(l.id), now, task.id);
     return;
   }
   const list = db.prepare("SELECT id FROM task_lists WHERE archived = 0 AND kind = 'tasks' ORDER BY sort, id LIMIT 1").get();
   if (!list) return;
   const sort = (db.prepare('SELECT MIN(sort) AS m FROM tasks WHERE list_id = ? AND parent_id IS NULL').get(list.id).m ?? 1) - 1;
-  const { lastInsertRowid } = db.prepare(`INSERT INTO tasks (list_id, title, notes, due_date, priority, remind, done_at, sort, link_type, link_id, created_at, updated_at)
-    VALUES (?, ?, ?, ?, 2, ?, ?, ?, 'letter', ?, ?, ?)`).run(list.id, taskTitle(l), notes, l.due_date, l.remind, doneAt, sort, String(l.id), now, now);
+  const { lastInsertRowid } = db.prepare(`INSERT INTO shared.tasks (list_id, title, notes, due_date, priority, remind, done_at, sort, link_type, link_id, owner_id, created_at, updated_at)
+    VALUES (?, ?, ?, ?, 2, ?, ?, ?, 'letter', ?, ?, ?, ?)`).run(list.id, taskTitle(l), notes, l.due_date, l.remind, doneAt, sort, String(l.id), currentUser().id, now, now);
   db.prepare('UPDATE letters SET task_id = ? WHERE id = ?').run(lastInsertRowid, l.id);
 }
 
@@ -380,7 +393,7 @@ lettersRouter.get('/letters', (req, res) => {
 lettersRouter.get('/letters/:id', (req, res) => res.json(shape(get(req.params.id), true)));
 
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 30 * 1024 * 1024, files: MAX_PAGES, fields: 30 } });
-const uploadFields = upload.fields([{ name: 'pages', maxCount: MAX_PAGES }, { name: 'file', maxCount: 1 }]);
+const uploadFields = keepUser(upload.fields([{ name: 'pages', maxCount: MAX_PAGES }, { name: 'file', maxCount: 1 }]));
 
 // the uploaded pages (JPEGs from the scanner) or a ready PDF → PDF buffer and page count
 async function pdfFromUpload(req, title) {
@@ -479,7 +492,7 @@ lettersRouter.delete('/letters/:id', (req, res) => {
   const file = fileOf(l);
   if (file && req.query.keepFile !== '1') fs.rmSync(file, { force: true });
   clearCache(l.id);
-  if (l.task_id) db.prepare('DELETE FROM tasks WHERE id = ? AND done_at IS NULL').run(l.task_id);
+  if (l.task_id) db.prepare('DELETE FROM shared.tasks WHERE id = ? AND done_at IS NULL AND owner_id = ?').run(l.task_id, currentUser().id);
   db.prepare('DELETE FROM letters WHERE id = ?').run(l.id);
   res.json({ ok: true });
 });

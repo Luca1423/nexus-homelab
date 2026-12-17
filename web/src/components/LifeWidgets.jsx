@@ -7,6 +7,7 @@ import {
   Plane, Plus, ScanLine, Server, ShieldAlert, Smile, Trash2, TrendingDown, Wrench,
 } from 'lucide-react';
 import { api } from '../api.js';
+import { canEdit } from '../access.js';
 import { usePoll, toast } from './ui.jsx';
 import { CardHead, FitList } from './DashWidgets.jsx';
 import { bytes, date, duration, money, pct, pctText } from '../format.js';
@@ -42,7 +43,7 @@ function useToday(withReload) {
 const MEAL_LABEL = { breakfast: 'Frühstück', lunch: 'Mittag', snack: 'Snack', dinner: 'Abend' };
 
 function AgendaRow({ it, onToggle }) {
-  const can = (it.kind === 'task' && it.id && !it.logged) || it.source === 'waste';
+  const can = canEdit('planner') && ((it.kind === 'task' && it.id && !it.logged) || it.source === 'waste');
   return (
     <div className={`td-row ${it.done ? 'done' : ''}`}>
       <span className="td-time mono">{it.time ? it.time.slice(0, 5) : ''}</span>
@@ -177,7 +178,7 @@ export function JournalWidget() {
               <strong>{j.written ? (j.title || 'Eintrag geschrieben') : 'Wie war dein Tag?'}</strong>
               {j.written && j.mood && <span className="jw-mood">{(() => { const I = MOOD_ICON[j.mood]; return <I size={14} />; })()} {MOOD_LABEL[j.mood]}</span>}
             </div>
-            <Link to="/journal" className={`btn sm ${j.written ? '' : 'primary'}`}>{j.written ? 'Weiterschreiben' : <><Plus size={14} /> Schreiben</>}</Link>
+            {canEdit('journal') && <Link to="/journal" className={`btn sm ${j.written ? '' : 'primary'}`}>{j.written ? 'Weiterschreiben' : <><Plus size={14} /> Schreiben</>}</Link>}
           </div>
           <div className="jw-week" aria-label="Die letzten sieben Tage">
             {j.week.map((d) => {
@@ -267,7 +268,7 @@ export function LettersWidget() {
   return (
     <div className="card">
       <CardHead icon={Mail} title="Briefe" to="/docs/briefe" linkLabel="Alle">
-        <button className="btn sm ghost" onClick={() => navigate('/docs/briefe?scan=1')} title="Brief scannen"><ScanLine size={14} /> Scannen</button>
+        {canEdit('letters') && <button className="btn sm ghost" onClick={() => navigate('/docs/briefe?scan=1')} title="Brief scannen"><ScanLine size={14} /> Scannen</button>}
       </CardHead>
       {!d ? <Loading /> : d.error ? <div className="empty">{d.error}</div> : !letters.length ? (
         <div className="empty">Noch keine Briefe. Scanne den ersten mit dem Handy.</div>
