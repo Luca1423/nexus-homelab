@@ -166,6 +166,8 @@ Im Modul Netzwerk dokumentierst und überwachst du deine Geräte, Subnetze und V
 - **Werkzeuge:** Ping, Traceroute, DNS-Abfrage, Port-Test, Wake-on-LAN und Netzwerkscan.
 - **SNMP:** CPU, RAM, Ports und Verlauf von Routern, Switches und Druckern (v1, v2c und v3). Im Serverschrank zeigen Switch-Ports ihren Zustand als LED.
 
+![Netzplan mit Ports, WLAN-Verbindungen und Durchsatz](docs/screenshots/netzplan.webp)
+
 ### UniFi
 
 Mit einem UniFi-Controller (Dream Machine, Cloud Gateway, Cloud Key oder selbst betrieben) zeigt der Netzplan, wer an welchem Switch-Port und Access Point hängt, und „Neu im Netz“ übernimmt die Namen der Clients. Nexus liest nur und ändert nichts am Controller.
