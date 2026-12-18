@@ -33,7 +33,7 @@ Alle Bilder zeigen erfundene Beispieldaten. Kartendaten: © [OpenStreetMap-Mitwi
 Voraussetzung ist ein Linux-Server oder eine VM. Auf Debian und Ubuntu installiert das Skript Docker gleich mit:
 
 ```bash
-git clone https://github.com/Luca1423/nexus-homelab.git
+git clone https://github.com/Majesto1423/nexus-homelab.git
 cd nexus-homelab
 sudo bash install.sh
 ```
@@ -194,6 +194,6 @@ Liegt Nexus auf demselben Rechner, kopiert das Skript die App außerdem nach *Da
 
 Nexus steht unter der [GNU Affero General Public License v3.0](LICENSE) (nur Version 3). Du darfst es nutzen, ändern und weitergeben. Wer eine geänderte Version weitergibt oder anderen über ein Netzwerk anbietet, muss deren Quellcode unter derselben Lizenz offenlegen. Den Link dazu in der Oberfläche änderst du in `web/src/source.js`, die Quelle für Updates in `server/src/updates.js`.
 
-Copyright (C) 2026 Majesto (Luca1423)
+Copyright (C) 2026 Majesto (Majesto1423)
 
 Dieses Projekt nutzt die TMDB-API, ist aber nicht von TMDB unterstützt oder zertifiziert. Für Daten und Inhalte angebundener Dienste gelten deren eigene Bedingungen.

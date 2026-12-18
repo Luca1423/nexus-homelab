@@ -6,7 +6,7 @@ import { ah, HttpError } from './util.js';
 // Tells the user that a newer Nexus exists; installing it stays a job for the command line (README).
 // The only thing it does is read CHANGELOG.md of the public repository, at most once a day, and nothing
 // about this installation is sent along. If you run your own version of Nexus, point REPO at its repository.
-const REPO = 'Luca1423/nexus-homelab';
+const REPO = 'Majesto1423/nexus-homelab';
 const CHANGELOG = `https://raw.githubusercontent.com/${REPO}/main/CHANGELOG.md`;
 const DAY = 24 * 3600 * 1000;
 
