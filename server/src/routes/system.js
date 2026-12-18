@@ -20,6 +20,7 @@ import * as spotify from '../spotify.js';
 import { search, related } from '../graph.js';
 import { HA_DEFAULTS, ha } from './widgets.js';
 import { haRestart } from '../halive.js';
+import { UNIFI_DEFAULTS, syncUnifiNeighbors, unifiStatus, unifiTest } from '../unifi.js';
 import * as media from '../media.js';
 import * as jellyfin from '../jellyfin.js';
 import * as games from '../games.js';
@@ -248,6 +249,10 @@ function masked() {
     homeassistant: (() => {
       const c = getSetting('homeassistant', HA_DEFAULTS);
       return { url: c.url, verifyTls: c.verifyTls, token: '', hasToken: Boolean(c.token) };
+    })(),
+    unifi: (() => {
+      const c = { ...UNIFI_DEFAULTS, ...getSetting('unifi', {}) };
+      return { url: c.url, site: c.site, verifyTls: c.verifyTls, neighbors: c.neighbors, apiKey: '', hasKey: Boolean(c.apiKey), status: unifiStatus() };
     })(),
     immich: (() => {
       const c = getSetting('immich', immich.IMMICH_DEFAULTS);
@@ -526,6 +531,28 @@ systemRouter.post('/settings/homeassistant/test', ah(async (req, res) => {
   res.json({ version: config.version, name: config.location_name });
 }));
 
+function mergeUnifi(body) {
+  const old = { ...UNIFI_DEFAULTS, ...getSetting('unifi', {}) };
+  const url = String(body.url ?? old.url).trim().replace(/\/+$/, '');
+  if (url && !/^https?:\/\/[^\s/]+/i.test(url)) throw new HttpError(400, 'Die Adresse beginnt mit https:// oder http://');
+  return {
+    url,
+    apiKey: body.apiKey ? String(body.apiKey).trim() : old.apiKey,
+    site: String(body.site ?? old.site).trim() || 'default',
+    verifyTls: Boolean(body.verifyTls ?? old.verifyTls),
+    neighbors: Boolean(body.neighbors ?? old.neighbors),
+  };
+}
+
+systemRouter.put('/settings/unifi', adminOnly, (req, res) => {
+  setSetting('unifi', mergeUnifi(req.body || {}));
+  res.json(masked());
+  // fill "Neu im Netz" right away instead of at the next round
+  syncUnifiNeighbors().catch((e) => console.error('UniFi:', e.message));
+});
+
+systemRouter.post('/settings/unifi/test', adminOnly, ah(async (req, res) => res.json(await unifiTest(mergeUnifi(req.body || {})))));
+
 // threshold where 0 switches the warning off
 const limit = (v, fallback, max) => Math.min(Math.max(Math.round(Number(v ?? fallback)) || 0, 0), max);
 
@@ -555,6 +582,7 @@ systemRouter.put('/settings/alerts', (req, res) => {
     certDays: Math.min(Math.max(Number(b.certDays ?? 14) || 0, 0), 90),
     loginAlerts: Boolean(b.loginAlerts),
     ipChange: Boolean(b.ipChange),
+    wanDown: Boolean(b.wanDown ?? true),
     newEpisodes: Boolean(b.newEpisodes),
     gameReleases: Boolean(b.gameReleases ?? true),
     financeReminder: Boolean(b.financeReminder),

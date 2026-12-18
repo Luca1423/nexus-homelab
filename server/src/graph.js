@@ -10,7 +10,7 @@ import { moduleOn, urlFilter } from './modules.js';
 
 // one Proxmox overview shared by all requests for a short while
 let pveCache = { at: 0, value: null };
-async function pveOverview() {
+export async function pveOverview() {
   if (!isConfigured() || !moduleOn('proxmox')) return null;
   if (Date.now() - pveCache.at < 30000) return pveCache.value;
   try {
@@ -21,12 +21,12 @@ async function pveOverview() {
   return pveCache.value;
 }
 
-function hostOf(url) {
+export function hostOf(url) {
   try { return new URL(url).hostname.replace(/^\[|\]$/g, '').toLowerCase(); } catch { return ''; }
 }
-const isIp = (h) => /^(?:\d{1,3}\.){3}\d{1,3}$/.test(h);
+export const isIp = (h) => /^(?:\d{1,3}\.){3}\d{1,3}$/.test(h);
 // "jellyfin.lan" and "jellyfin" name the same machine
-const shortName = (h) => String(h || '').toLowerCase().split('.')[0];
+export const shortName = (h) => String(h || '').toLowerCase().split('.')[0];
 
 function docText(html) {
   return stripTags(html, ' ').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim();

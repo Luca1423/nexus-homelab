@@ -228,11 +228,6 @@ export default function NetDevices({ devices, subnets, switchLabel, limits, onEd
   }, [devices, subnets, query, filter, kind, sort]);
   const shown = groups.reduce((n, g) => n + g.items.length, 0);
 
-  const fromPing = (r) => {
-    const isIp = /^[\d.]+$|:/.test(r.host);
-    onEdit({ ip: r.ip, hostname: isIp ? '' : r.host, monitor: 'ping' });
-  };
-
   return (
     <div className="stack" style={{ gap: 16 }}>
       <div className="net-toolbar">
@@ -260,7 +255,7 @@ export default function NetDevices({ devices, subnets, switchLabel, limits, onEd
 
       {shown === 0 ? (
         <div className="card empty">
-          {devices.length ? 'Keine Geräte für diesen Filter.' : 'Noch keine Geräte erfasst. Lege eines an oder nutze den Netzwerkscan.'}
+          {devices.length ? 'Keine Geräte für diesen Filter.' : 'Noch keine Geräte erfasst. Lege eines an oder nutze den Netzwerkscan unter „Werkzeuge“.'}
         </div>
       ) : (
         <div className="card nl">
@@ -284,7 +279,6 @@ export default function NetDevices({ devices, subnets, switchLabel, limits, onEd
         </div>
       )}
 
-      <PingTool devices={devices} onAdd={fromPing} />
     </div>
   );
 }

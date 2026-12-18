@@ -2,6 +2,16 @@
 
 Nexus liest diese Datei für den Hinweis „Update verfügbar“. Neue Versionen kommen nach oben, jede Änderung ist ein Punkt.
 
+## 1.6.0 – 18.12.2026
+
+- Netzwerk: Neuer Netzplan. Er entsteht automatisch aus Geräten, Serverschrank, Proxmox und Diensten. Eigene Verbindungen ziehst du mit der Maus, Positionen bleiben gespeichert, der Plan zeigt den Live-Zustand und lässt sich als SVG oder PNG speichern.
+- Netzwerk: Unter „Subnetze & VLANs“ zeigt ein Raster jede Adresse eines Subnetzes mit Belegung und Konflikten. Der Geräte-Editor schlägt die nächste freie IP vor und warnt bei doppelten Adressen.
+- Netzwerk: Neues Register „Internet“. Nexus prüft die Verbindung jede Minute, listet Ausfälle mit Ursache, meldet längere Ausfälle und merkt sich die öffentlichen IP-Adressen. Ein Geschwindigkeitstest über Cloudflare läuft nur, wenn du ihn startest oder einschaltest.
+- Netzwerk: Neues Register „Werkzeuge“ mit Ping, Traceroute, DNS-Abfrage, Port-Test, Wake-on-LAN und dem Netzwerkscan.
+- Netzwerk: UniFi-Anschluss per API-Schlüssel (Einstellungen → UniFi, Schlüssel aus „Integrationen“ in UniFi Network). Der Netzplan zeigt dann, wer an welchem Switch-Port und Access Point hängt, und „Neu im Netz“ übernimmt die Namen der Clients.
+- Serverschrank: Ports von Switches mit SNMP zeigen ihren Zustand als LED.
+- Dashboard: Neues Modul „Netzplan“.
+
 ## 1.5.2 – 18.12.2026
 
 - Sicherheit: Eine unerwartete Nachricht von Home Assistant kann Nexus nicht mehr zum Absturz bringen.

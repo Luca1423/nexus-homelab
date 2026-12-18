@@ -4,6 +4,7 @@ import { api } from '../api.js';
 import { portList } from '../rackModels.js';
 import { MaintenanceEditor } from '../pages/Services.jsx';
 import { Field, Modal, toast } from './ui.jsx';
+import { IpInput } from './NetAddresses.jsx';
 import { ProfileEditor, TestResult, loadProfiles, versionText } from './SnmpProfiles.jsx';
 
 const KINDS = ['Server', 'VM', 'LXC', 'Router', 'Switch', 'Access Point', 'Firewall', 'NAS', 'Drucker', 'IoT', 'Client', 'Sonstiges'];
@@ -83,7 +84,10 @@ export default function NetDeviceEditor({ device, onClose, onSaved, onDeleted })
 
   const base = [
     { key: 'hostname', label: 'Hostname', required: true, placeholder: 'pve01' },
-    { key: 'ip', label: 'IP-Adresse', placeholder: '192.168.1.10' },
+    {
+      key: 'ip', label: 'IP-Adresse', component: IpInput,
+      props: { deviceId: v.id, mac: v.mac, onPick: (ip, vlan) => { set('ip', ip); if (v.vlan === '' && vlan !== null && vlan !== undefined) set('vlan', vlan); } },
+    },
     { key: 'mac', label: 'MAC-Adresse', placeholder: 'aa:bb:cc:dd:ee:ff' },
     { key: 'kind', label: 'Typ', datalist: KINDS },
     { key: 'vlan', label: 'VLAN', type: 'number', step: 1 },

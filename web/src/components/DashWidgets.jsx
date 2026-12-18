@@ -1,4 +1,4 @@
-import { Children, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Children, Suspense, lazy, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { Area, AreaChart, Bar as RBar, BarChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import {
@@ -6,7 +6,7 @@ import {
   CloudRain, CloudSnow, CloudSun, Copy, Droplets, Globe, House, MapPin, Moon, PackageCheck, RefreshCw, Search, Settings2,
   StickyNote, Sun, Wind, Wifi, WifiOff, Timer, ShieldCheck, ShieldAlert, Gauge, FileText, FileClock, LockKeyhole, Coins, Images,
   Bookmark, Pencil, Plus, Trash2, ExternalLink, Package, Heart, Video, MonitorSmartphone, XCircle, Clapperboard, Tv,
-  Wallet, Eye, EyeOff, Gamepad2,
+  Wallet, Eye, EyeOff, Gamepad2, Network,
 } from 'lucide-react';
 import { api } from '../api.js';
 import { canEdit } from '../access.js';
@@ -110,6 +110,22 @@ export function UptimeWidget() {
           ))}
         </div>
       )}
+    </div>
+  );
+}
+
+// ---------- Netzplan ----------
+
+// the plan brings its own layout code; the dashboard loads it only when the module is placed
+const NetPlan = lazy(() => import('./NetPlan.jsx'));
+
+export function NetPlanWidget() {
+  return (
+    <div className="card dash-plan">
+      <CardHead icon={Network} title="Netzplan" to="/network?tab=plan" linkLabel="Öffnen" />
+      <Link to="/network?tab=plan" className="dash-plan-body" aria-label="Netzplan öffnen">
+        <Suspense fallback={<Loading />}><NetPlan mini /></Suspense>
+      </Link>
     </div>
   );
 }

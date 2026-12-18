@@ -343,6 +343,51 @@ CREATE TABLE IF NOT EXISTS net_neighbors (
   first_seen INTEGER NOT NULL,
   last_seen INTEGER NOT NULL,
   ignored INTEGER NOT NULL DEFAULT 0
+);
+-- connections drawn in the network plan, see netplan.js; a and b are keys like "dev:3", "rack:7", "vm:105" or
+-- "inet". hidden = 1 switches off a connection the plan found by itself
+CREATE TABLE IF NOT EXISTS net_links (
+  id INTEGER PRIMARY KEY,
+  a TEXT NOT NULL,
+  b TEXT NOT NULL,
+  kind TEXT NOT NULL DEFAULT 'cable',
+  a_port TEXT,
+  b_port TEXT,
+  label TEXT,
+  hidden INTEGER NOT NULL DEFAULT 0
+);
+-- the internet line, see wan.js: one row per minute, outages, public addresses and speed tests
+CREATE TABLE IF NOT EXISTS wan_checks (
+  ts INTEGER PRIMARY KEY,
+  ok INTEGER NOT NULL,
+  latency REAL,
+  loss REAL,
+  dns INTEGER
+);
+CREATE TABLE IF NOT EXISTS wan_outages (
+  id INTEGER PRIMARY KEY,
+  start INTEGER NOT NULL,
+  end INTEGER,
+  checks INTEGER NOT NULL DEFAULT 1,
+  reason TEXT,
+  alerted INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS wan_outages_start ON wan_outages(start);
+CREATE TABLE IF NOT EXISTS wan_ips (
+  id INTEGER PRIMARY KEY,
+  ip TEXT NOT NULL,
+  first_seen INTEGER NOT NULL,
+  last_seen INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS wan_speed (
+  id INTEGER PRIMARY KEY,
+  ts INTEGER NOT NULL,
+  down REAL,
+  up REAL,
+  ping REAL,
+  jitter REAL,
+  server TEXT,
+  error TEXT
 );`);
 if (!db.prepare('SELECT COUNT(*) AS n FROM inventory_boards').get().n) {
   const { lastInsertRowid } = db.prepare('INSERT INTO inventory_boards (name, icon, categories, fields, custom, sort) VALUES (?, ?, ?, ?, ?, 0)').run(
@@ -559,6 +604,7 @@ export const ALERT_DEFAULTS = {
   certDays: 14,
   loginAlerts: true,
   ipChange: true,
+  wanDown: true,
   newEpisodes: true,
   gameReleases: true,
   // weekly reminder to enter bookings in Finanzen; weekday 0 = Sunday … 6 = Saturday

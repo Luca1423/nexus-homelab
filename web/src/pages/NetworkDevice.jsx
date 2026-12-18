@@ -1,6 +1,8 @@
 import { Fragment, useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { AlertTriangle, ArrowLeft, Bell, BellOff, CheckCircle2, CircleHelp, Pencil, RefreshCw, Wrench } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, Bell, BellOff, CheckCircle2, CircleHelp, Pencil, Power, RefreshCw, Wrench } from 'lucide-react';
+import { canEdit } from '../access.js';
+import { wakeDevice } from '../components/NetTools.jsx';
 import { api } from '../api.js';
 import { toast, usePoll } from '../components/ui.jsx';
 import MetricChart, { SERIES_COLORS as C } from '../components/MetricChart.jsx';
@@ -118,6 +120,7 @@ export default function NetworkDevice() {
   const [error, setError] = useState('');
   const [editing, setEditing] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [waking, setWaking] = useState(null); // seconds since the wake-up packet, null when not waiting
 
   const load = () => api.get(`/api/net-devices/${id}`).then((x) => { setD(x); setError(''); }).catch((e) => setError(e.message));
   const loadStats = () => api.get(`/api/net-devices/${id}/stats?range=${range}`).then(setStats).catch(() => {});
@@ -149,6 +152,18 @@ export default function NetworkDevice() {
       toast(e.message, true);
     } finally {
       setBusy(false);
+    }
+  };
+
+  const wakeUp = async () => {
+    setWaking(0);
+    try {
+      const r = await wakeDevice(d, setWaking);
+      if (r.awake) load();
+    } catch (e) {
+      toast(e.message, true);
+    } finally {
+      setWaking(null);
     }
   };
 
@@ -185,6 +200,9 @@ export default function NetworkDevice() {
         </div>
         <div className="spacer" />
         <div className="btn-group">
+          {d.mac && d.status !== 'up' && canEdit('network') && (
+            <button className="btn" onClick={wakeUp} disabled={waking !== null}><Power size={15} /> {waking !== null ? `Wecke … ${waking ? `${waking} s` : ''}` : 'Aufwecken'}</button>
+          )}
           {on && <button className="btn" onClick={check} disabled={busy}><RefreshCw size={15} className={busy ? 'spin' : ''} /> Prüfen</button>}
           <button className="btn" onClick={() => setEditing(true)}><Pencil size={15} /> Bearbeiten</button>
         </div>

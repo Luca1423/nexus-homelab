@@ -17,7 +17,7 @@ RUN npm ci --omit=dev --no-audit --no-fund \
 # ---- Laufzeit ----
 FROM node:22-bookworm-slim
 RUN apt-get update \
- && apt-get install -y --no-install-recommends iputils-ping tzdata ca-certificates poppler-utils tesseract-ocr tesseract-ocr-deu \
+ && apt-get install -y --no-install-recommends iputils-ping traceroute tzdata ca-certificates poppler-utils tesseract-ocr tesseract-ocr-deu \
  && rm -rf /var/lib/apt/lists/*
 WORKDIR /app/server
 ENV NODE_ENV=production DATA_DIR=/data PORT=3000 TZ=Europe/Berlin

@@ -13,7 +13,7 @@ import { ServiceIcon, openService, isPaused } from './Services.jsx';
 import {
   CardHead, UptimeWidget, PingWidget, TrafficWidget, NotesWidget, WeatherWidget, HaWidget, UpdatesWidget, InternetWidget,
   CertsWidget, TopGuestsWidget, RecentDocsWidget, SecurityWidget, InventoryValueWidget, ImmichStatsWidget, BookmarksWidget,
-  WatchingWidget, FinanceWidget, PlayingWidget,
+  WatchingWidget, FinanceWidget, PlayingWidget, NetPlanWidget,
 } from '../components/DashWidgets.jsx';
 import NowPlayingWidget from '../components/MusicWidget.jsx';
 import PlannerWidget from '../components/PlannerWidget.jsx';
@@ -65,6 +65,7 @@ const WIDGETS = [
   { id: 'guests', group: 'Homelab', label: 'VMs & Container', size: 's', icon: Boxes, text: 'Laufende VMs und Container mit CPU und Speicher, nach Node' },
   { id: 'alerts', group: 'Homelab', label: 'Meldungen', size: 's', icon: Bell, text: 'Die letzten Ausfälle, Warnungen und Anmeldungen' },
   { id: 'network', group: 'Homelab', label: 'Netzwerk', size: 's', icon: Activity, text: 'Überwachte Netzwerkgeräte mit Antwortzeit' },
+  { id: 'netplan', group: 'Homelab', label: 'Netzplan', size: 'm', icon: Network, text: 'Der Netzplan im Kleinen, mit Status; ein Klick öffnet ihn' },
   { id: 'storage', group: 'Homelab', label: 'Speicher & Garantie', size: 's', icon: Database, text: 'Belegung der Proxmox-Speicher und auslaufende Garantien' },
   { id: 'uptime', group: 'Homelab', label: 'Verfügbarkeit (24 h)', size: 'm', icon: Activity, text: 'Erreichbarkeit jedes Dienstes Stunde für Stunde' },
   { id: 'updates', group: 'Homelab', label: 'Updates', size: 's', icon: PackageCheck, text: 'Verfügbare Paket-Updates für den Proxmox-Host' },
@@ -87,7 +88,7 @@ const WIDGET_TAB = {
   today: 'planner', planner: 'planner', food: 'food', journal: 'journal', finance: 'finance', wishlist: 'wishlist', letters: 'letters', travel: 'travel',
   watching: 'media', 'games-playing': 'games', 'now-playing': 'music', photos: 'photos', immich: 'photos',
   cluster: 'proxmox', guests: 'proxmox', storage: 'proxmox', updates: 'proxmox', 'top-guests': 'proxmox',
-  launch: 'services', uptime: 'services', certs: 'services', network: 'network', traffic: 'network', 'recent-docs': 'docs', 'inventory-value': 'inventory', internet: 'network', ping: 'network', ha: 'homeassistant',
+  launch: 'services', uptime: 'services', certs: 'services', network: 'network', traffic: 'network', 'recent-docs': 'docs', 'inventory-value': 'inventory', internet: 'network', ping: 'network', netplan: 'network', ha: 'homeassistant',
 };
 const widgetOn = (id) => !WIDGET_TAB[id] || moduleOn(WIDGET_TAB[id]);
 // a fresh dashboard: the day first, then media, then the homelab
@@ -641,6 +642,7 @@ export default function Dashboard() {
 
     uptime: () => <UptimeWidget />,
     ping: () => <PingWidget devices={netDevices} />,
+    netplan: () => <NetPlanWidget />,
     traffic: () => <TrafficWidget />,
     notes: () => <NotesWidget />,
     weather: (size) => <WeatherWidget size={size} />,

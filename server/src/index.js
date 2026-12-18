@@ -25,6 +25,8 @@ import { startMedia } from './media.js';
 import { startJellyfin } from './jellyfin.js';
 import { startGames } from './games.js';
 import { startMonitors } from './monitor.js';
+import { startWan } from './wan.js';
+import { startUnifi } from './unifi.js';
 import { DATA_DIR, runAs } from './db.js';
 import { guard } from './access.js';
 import { usersRouter } from './routes/users.js';
@@ -139,6 +141,8 @@ const port = Number(process.env.PORT) || 3000;
 const server = app.listen(port, '0.0.0.0', () => {
   console.log(`Nexus läuft auf Port ${port} (Daten: ${DATA_DIR})`);
   startMonitors();
+  startWan();
+  startUnifi();
   startMedia();
   startGames();
   startJellyfin();

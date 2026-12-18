@@ -6,6 +6,8 @@ import { checkService, hourlyBuckets } from '../monitor.js';
 import { maintenanceInfo, normalizeWindows, inMaintenance } from '../maintenance.js';
 import { serviceNodeWindow } from '../pvemaint.js';
 import { modulesOff } from '../modules.js';
+import { dropLinksOf } from '../netplan.js';
+import { intToIp, parseCidr, parseRange } from '../ipam.js';
 
 export const dataRouter = express.Router();
 
@@ -138,8 +140,19 @@ crud('/inventory', 'inventory',
     },
   });
 
-crud('/subnets', 'subnets', ['name', 'cidr', 'vlan', 'gateway', 'dns', 'dhcp_range', 'notes'],
-  { orderBy: 'vlan, name', required: ['name', 'cidr'] });
+crud('/subnets', 'subnets', ['name', 'cidr', 'vlan', 'gateway', 'dns', 'dhcp_range', 'notes'], {
+  orderBy: 'vlan, name',
+  required: ['name', 'cidr'],
+  validate: (v) => {
+    if ('cidr' in v) {
+      const c = parseCidr(v.cidr);
+      if (!c) throw new HttpError(400, 'Bitte das Netz im Format 192.168.1.0/24 angeben');
+      v.cidr = `${intToIp(c.net)}/${c.bits}`;
+    }
+    if (v.vlan !== undefined && v.vlan !== null && (!Number.isInteger(Number(v.vlan)) || v.vlan < 0 || v.vlan > 4094)) throw new HttpError(400, 'Die VLAN-ID liegt zwischen 0 und 4094');
+    if (v.dhcp_range && !parseRange(v.dhcp_range)) throw new HttpError(400, 'Den DHCP-Bereich bitte so angeben: 192.168.1.100 – 192.168.1.200');
+  },
+});
 
 // a switch port holds either a rack cable or one network device
 function portBusy(device, port, ignoreNetDevice) {
@@ -389,7 +402,9 @@ dataRouter.put('/racks/:id', (req, res) => {
 });
 
 dataRouter.delete('/racks/:id', (req, res) => {
+  const inside = db.prepare('SELECT id FROM rack_devices WHERE rack_id = ?').all(Number(req.params.id));
   db.prepare('DELETE FROM racks WHERE id = ?').run(Number(req.params.id));
+  for (const d of inside) dropLinksOf(`rack:${d.id}`);
   res.json({ ok: true });
 });
 
@@ -420,6 +435,7 @@ dataRouter.put('/rack-devices/:id', (req, res) => {
 dataRouter.delete('/rack-devices/:id', (req, res) => {
   db.prepare('UPDATE net_devices SET switch_device = NULL, switch_port = NULL WHERE switch_device = ?').run(Number(req.params.id));
   db.prepare('DELETE FROM rack_devices WHERE id = ?').run(Number(req.params.id));
+  dropLinksOf(`rack:${Number(req.params.id)}`);
   res.json({ ok: true });
 });
 

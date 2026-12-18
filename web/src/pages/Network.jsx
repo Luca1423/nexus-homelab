@@ -4,17 +4,22 @@ import CrudTable from '../components/CrudTable.jsx';
 import { api } from '../api.js';
 import { cidrSize, ipInCidr } from '../format.js';
 import { toast, usePoll } from '../components/ui.jsx';
-import { NetworkScan } from '../components/NetMonitor.jsx';
 import NetDevices from '../components/NetDevices.jsx';
 import NetDeviceEditor, { useSwitches } from '../components/NetDeviceEditor.jsx';
 import NetNeighbors from '../components/NetNeighbors.jsx';
+import NetPlan from '../components/NetPlan.jsx';
+import SubnetAddresses from '../components/NetAddresses.jsx';
+import NetInternet from '../components/NetInternet.jsx';
+import NetTools from '../components/NetTools.jsx';
 import { SnmpProfiles, loadProfiles } from '../components/SnmpProfiles.jsx';
 
-const TABS = ['devices', 'new', 'subnets', 'scan'];
+const TABS = ['devices', 'plan', 'internet', 'new', 'subnets', 'tools'];
 
 export default function Network() {
   const [params, setParams] = useSearchParams();
-  const tab = TABS.includes(params.get('tab')) ? params.get('tab') : 'devices';
+  // the network scan used to have its own tab; old links land in the tools
+  const asked = params.get('tab') === 'scan' ? 'tools' : params.get('tab');
+  const tab = TABS.includes(asked) ? asked : 'devices';
   const setTab = (t) => setParams(t === 'devices' ? {} : { tab: t }, { replace: true });
   // other pages (e.g. Proxmox) link here to document a device: ?new=1&ip=…&hostname=…
   const [editing, setEditing] = useState(() => (params.get('new')
@@ -27,12 +32,13 @@ export default function Network() {
   const [neighbors, setNeighbors] = useState(null);
   const [limits, setLimits] = useState({});
   const [profiles, setProfiles] = useState(null); // open dialog with the SNMP access profiles
+  const [version, setVersion] = useState(0); // counts saved changes, so the plan loads again
   const switches = useSwitches();
 
   const loadDevices = () => api.get('/api/net-devices').then(setDevices).catch(() => {});
   const loadNeighbors = () => api.get('/api/net-neighbors').then(setNeighbors).catch(() => {});
   // keep the status fresh
-  usePoll(() => { if (tab === 'devices') loadDevices(); }, 30000, [tab]);
+  usePoll(() => { if (tab === 'devices' || tab === 'subnets' || tab === 'tools') loadDevices(); }, 30000, [tab]);
   usePoll(loadNeighbors, 60000, []);
 
   useEffect(() => {
@@ -42,6 +48,7 @@ export default function Network() {
 
   const changed = () => {
     setEditing(null);
+    setVersion((x) => x + 1);
     loadDevices();
     loadNeighbors();
     // the first check of a new device takes a moment
@@ -87,22 +94,31 @@ export default function Network() {
         <div className="spacer" />
         <div className="seg net-tabs">
           <button className={tab === 'devices' ? 'on' : ''} onClick={() => setTab('devices')}>Geräte</button>
+          <button className={tab === 'plan' ? 'on' : ''} onClick={() => setTab('plan')}>Netzplan</button>
+          <button className={tab === 'internet' ? 'on' : ''} onClick={() => setTab('internet')}>Internet</button>
           <button className={tab === 'new' ? 'on' : ''} onClick={() => setTab('new')}>Neu im Netz{unknown > 0 && <span className="seg-count">{unknown}</span>}</button>
           <button className={tab === 'subnets' ? 'on' : ''} onClick={() => setTab('subnets')}>Subnetze & VLANs</button>
-          <button className={tab === 'scan' ? 'on' : ''} onClick={() => setTab('scan')}>Netzwerkscan</button>
+          <button className={tab === 'tools' ? 'on' : ''} onClick={() => setTab('tools')}>Werkzeuge</button>
         </div>
       </div>
       {tab === 'devices' ? (
         <NetDevices devices={devices} subnets={subnets} switchLabel={switches.label} limits={limits}
           onEdit={setEditing} onProfiles={openProfiles} initialQuery={initialQuery} />
+      ) : tab === 'plan' ? (
+        <NetPlan subnets={subnets} version={version} onAddDevice={setEditing} />
+      ) : tab === 'internet' ? (
+        <NetInternet />
       ) : tab === 'new' ? (
         <NetNeighbors data={neighbors} onData={setNeighbors} onAdd={setEditing} onImported={loadDevices} />
-      ) : tab === 'scan' ? (
-        <NetworkScan subnets={subnets} onImported={() => { loadDevices(); setTab('devices'); }} />
+      ) : tab === 'tools' ? (
+        <NetTools devices={devices} subnets={subnets} onAdd={setEditing} onImported={() => { loadDevices(); setTab('devices'); }} />
       ) : (
-        <CrudTable endpoint="/api/subnets" title="Subnetze" singular="Subnetz"
-          columns={subnetColumns} fields={subnetFields} defaultSort={{ key: 'vlan', dir: 1 }}
-          rows={subnets} onChange={setSubnets} emptyText="Noch keine Subnetze erfasst." />
+        <div className="stack">
+          <CrudTable endpoint="/api/subnets" title="Subnetze" singular="Subnetz"
+            columns={subnetColumns} fields={subnetFields} defaultSort={{ key: 'vlan', dir: 1 }}
+            rows={subnets} onChange={setSubnets} emptyText="Noch keine Subnetze erfasst." />
+          <SubnetAddresses subnets={subnets} version={version} onAdd={setEditing} />
+        </div>
       )}
       {editing && (
         <NetDeviceEditor device={editing} onClose={() => setEditing(null)} onSaved={changed}

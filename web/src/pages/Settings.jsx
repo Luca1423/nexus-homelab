@@ -3,7 +3,7 @@ import { Link, NavLink, useLocation, useNavigate, useParams, useSearchParams } f
 import {
   ArrowLeft, Bell, BellRing, Check, ChevronRight, Clapperboard, Cpu, DatabaseBackup, Download, House, RefreshCw, Images, KeyRound, Mail,
   Monitor, Moon, Music, Palette, Search, ShieldCheck, Shuffle, Star, Sun, Copy, ExternalLink, LogIn, Unplug, CalendarCheck, Plane, Smartphone,
-  Gamepad2, Library, LayoutGrid, Server, BookOpen, ChevronDown, CircleAlert, Undo2, Users,
+  Gamepad2, Library, LayoutGrid, Server, BookOpen, ChevronDown, CircleAlert, Undo2, Users, Router,
 } from 'lucide-react';
 import { api } from '../api.js';
 import { isAdmin } from '../access.js';
@@ -568,6 +568,8 @@ const GROUPS = [
         sections: [['Verbindung', 'adresse token secret node tls zertifikat']] },
       { id: 'homeassistant', admin: true, icon: House, color: '#18bcf2', title: 'Home Assistant', text: 'Werte und Schalter auf dem Dashboard', keywords: 'smart home token',
         sections: [['Verbindung', 'adresse zugangs-token tls']] },
+      { id: 'unifi', admin: true, module: 'network', icon: Router, color: '#006fff', title: 'UniFi', text: 'Wer an welchem Port und Access Point hängt', keywords: 'ubiquiti udm dream machine controller network api schlüssel switch access point clients',
+        sections: [['Verbindung', 'adresse api-schlüssel site tls zertifikat neu im netz']] },
       { id: 'immich', admin: true, module: 'photos', icon: Images, color: '#4250af', title: 'Immich', text: 'Fotos und Diashow', keywords: 'fotos bilder api schlüssel',
         sections: [['Verbindung', 'adresse api-schlüssel diashow sekunden']] },
       { id: 'airtrail', module: 'travel', icon: Plane, color: '#0284c7', title: 'AirTrail', text: 'Flüge im Reisen-Tab', keywords: 'flug flüge flughafen airtrail reisen urlaub api schlüssel',
@@ -634,7 +636,7 @@ const ITEMS = Object.fromEntries(GROUPS.flatMap((g) => g.items).map((i) => [i.id
 const itemOn = (i) => (!i.admin || isAdmin()) && (!i.appOnly || IN_APP) && (!i.module || moduleOn(i.module));
 const visibleGroups = () => GROUPS.map((g) => ({ ...g, items: g.items.filter(itemOn).map(mine) })).filter((g) => g.items.length);
 // things that count as "connected" in the overview summary
-const SERVICES = ['proxmox', 'homeassistant', 'immich', 'airtrail', 'media', 'games', 'spotify'];
+const SERVICES = ['proxmox', 'homeassistant', 'unifi', 'immich', 'airtrail', 'media', 'games', 'spotify'];
 
 // can Nexus send this person a mail? Without admin rights only `ready` is known about the server
 const mailOk = (saved) => Boolean((saved.smtp.host || saved.smtp.ready) && saved.smtp.to);
@@ -654,6 +656,7 @@ function statusInfo(id, saved, sec) {
   switch (id) {
     case 'proxmox': return setup(saved.proxmox.url && saved.proxmox.hasSecret);
     case 'homeassistant': return setup(saved.homeassistant.url && saved.homeassistant.hasToken);
+    case 'unifi': return saved.unifi?.status?.error ? { tone: 'warn', text: 'Fehler' } : setup(saved.unifi?.url && saved.unifi?.hasKey);
     case 'immich': return setup(saved.immich.url && saved.immich.hasKey);
     case 'airtrail': return setup(saved.airtrail?.url && saved.airtrail?.hasKey);
     case 'media': return setup(saved.tmdb.hasToken, saved.jellyfin?.hasKey && saved.jellyfin?.userId ? 'TMDB · Jellyfin' : 'TMDB');
@@ -938,6 +941,7 @@ function detailOf(id, saved) {
   switch (id) {
     case 'proxmox': return [hostOf(saved.proxmox.url), saved.proxmox.node].filter(Boolean).join(' · ');
     case 'homeassistant': return hostOf(saved.homeassistant.url);
+    case 'unifi': return hostOf(saved.unifi?.url);
     case 'immich': return hostOf(saved.immich.url);
     case 'airtrail': return hostOf(saved.airtrail?.url);
     case 'media': return saved.jellyfin?.url ? hostOf(saved.jellyfin.url) : saved.tmdb.hasToken ? 'themoviedb.org' : '';
@@ -1492,7 +1496,7 @@ function Appearance() {
 
 // alerts that belong to a module
 const ALERT_TAB = {
-  serviceDown: 'services', guestDown: 'proxmox', deviceDown: 'network', deviceLimits: 'network', deviceEvents: 'network', newDevices: 'network', printerAlerts: 'network', proxmoxDown: 'proxmox', backupAlerts: 'proxmox', diskHealth: 'proxmox',
+  serviceDown: 'services', guestDown: 'proxmox', deviceDown: 'network', deviceLimits: 'network', deviceEvents: 'network', newDevices: 'network', printerAlerts: 'network', wanDown: 'network', proxmoxDown: 'proxmox', backupAlerts: 'proxmox', diskHealth: 'proxmox',
   newEpisodes: 'media', gameReleases: 'games', financeReminder: 'finance', travelReminders: 'travel',
 };
 
@@ -1629,6 +1633,31 @@ export default function Settings() {
               value={s.homeassistant.verifyTls} onChange={(v) => set('homeassistant')('verifyTls', v)} />
           </div>
           <Result value={result.homeassistant} />
+        </SetCard>
+      );
+      break;
+
+    case 'unifi':
+      body = (
+        <SetCard title="Verbindung"
+          description="API-Schlüssel in UniFi Network im Bereich „Integrationen“ (eigener Punkt in der linken Seitenleiste) erstellen. Ein Schlüssel aus dem Site Manager (unifi.ui.com) funktioniert hier nicht. Der Schlüssel bleibt auf dem Server. Nexus liest nur, es ändert nichts am Controller."
+          actions={actions('unifi', '/api/settings/unifi', {
+            testOk: (r) => `Verbindung erfolgreich: ${r.devices} UniFi-${r.devices === 1 ? 'Gerät' : 'Geräte'} und ${r.clients} Clients${r.mode === 'integration' ? ' über die offizielle API (ohne Portnummern)' : ''}. Vergiss nicht zu speichern.`,
+            saveOk: 'Gespeichert. Der Netzplan zeigt jetzt, wer an welchem Port und Access Point hängt.',
+          })}>
+          <div className="form-grid">
+            <Field field={{ key: 'url', label: 'Adresse des Controllers', placeholder: 'https://192.168.1.1', full: true }} value={s.unifi.url} onChange={set('unifi')} />
+            <Field field={{ key: 'apiKey', label: 'API-Schlüssel', type: 'password', placeholder: secretPh(s.unifi.hasKey) }} value={s.unifi.apiKey} onChange={set('unifi')} />
+            <Field field={{ key: 'site', label: 'Site', placeholder: 'default' }} value={s.unifi.site} onChange={set('unifi')} />
+          </div>
+          <div className="set-rows">
+            <ToggleRow title="TLS-Zertifikat prüfen" description="Aus lassen bei selbstsigniertem Zertifikat (Standard bei UDM und Cloud Key)"
+              value={s.unifi.verifyTls} onChange={(v) => set('unifi')('verifyTls', v)} />
+            <ToggleRow title="Clients in „Neu im Netz“" description="Alle fünf Minuten die Clients des Controllers mit Namen übernehmen"
+              value={s.unifi.neighbors} onChange={(v) => set('unifi')('neighbors', v)} />
+          </div>
+          {saved.unifi.status?.error && <div className="error-box">Letzter Abruf fehlgeschlagen: {saved.unifi.status.error}</div>}
+          <Result value={result.unifi} />
         </SetCard>
       );
       break;
@@ -1936,7 +1965,7 @@ export default function Settings() {
                 value={s.alerts.ntfy} onChange={a('ntfy')} />
             </div>
           </SetCard>
-          {isAdmin() && <SetCard title="Homelab" status={on(['serviceDown', 'guestDown', 'deviceDown', 'deviceLimits', 'deviceEvents', 'printerAlerts', 'newDevices', 'proxmoxDown', 'backupAlerts', 'diskHealth', 'loginAlerts', 'ipChange'])} description="Wenn im Homelab etwas ausfällt oder sich ändert. Gilt für alle: Im Dashboard sieht sie, wer das Modul sehen darf, E-Mail und Push gehen an Admins.">
+          {isAdmin() && <SetCard title="Homelab" status={on(['serviceDown', 'guestDown', 'deviceDown', 'deviceLimits', 'deviceEvents', 'printerAlerts', 'newDevices', 'proxmoxDown', 'backupAlerts', 'diskHealth', 'loginAlerts', 'ipChange', 'wanDown'])} description="Wenn im Homelab etwas ausfällt oder sich ändert. Gilt für alle: Im Dashboard sieht sie, wer das Modul sehen darf, E-Mail und Push gehen an Admins.">
             <div className="set-rows">
               {alertOn('serviceDown') && <ToggleRow title="Dienste" description="Dienst nicht erreichbar / wieder erreichbar" value={s.alerts.serviceDown} onChange={a('serviceDown')} />}
               {alertOn('guestDown') && <ToggleRow title="VMs und Container" description="Unerwartet gestoppt" value={s.alerts.guestDown} onChange={a('guestDown')} />}
@@ -1950,6 +1979,7 @@ export default function Settings() {
               {alertOn('diskHealth') && <ToggleRow title="Festplatten" description="SMART-Fehler, verschlissene SSD, fehlende Platte oder gestörter ZFS-Pool in Proxmox" value={s.alerts.diskHealth ?? true} onChange={a('diskHealth')} />}
               <ToggleRow title="Anmeldungen" description="Anmeldung gesperrt / Anmeldung von neuer IP-Adresse" value={s.alerts.loginAlerts} onChange={a('loginAlerts')} />
               <ToggleRow title="Öffentliche IP" description="Öffentliche IP-Adresse hat sich geändert" value={s.alerts.ipChange} onChange={a('ipChange')} />
+              {alertOn('wanDown') && <ToggleRow title="Internet" description="Internet seit zwei Minuten weg / wieder da, mit Dauer" value={s.alerts.wanDown ?? true} onChange={a('wanDown')} />}
             </div>
           </SetCard>}
           {['newEpisodes', 'gameReleases'].some(alertOn) && <SetCard title="Medien" status={on(['newEpisodes', 'gameReleases'])}>

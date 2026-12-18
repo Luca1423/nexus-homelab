@@ -416,6 +416,7 @@ export async function publicIp() {
 // remember the public address and report a change (the very first detection stays quiet)
 export function recordPublicIp(ip) {
   const known = getSetting('public_ip', { ip: null, since: null, previous: null });
+  if (ip) rememberIp(ip, known);
   if (!ip || ip === known.ip) return known;
   const next = { ip, since: Date.now(), previous: known.ip };
   setSetting('public_ip', next);
@@ -423,6 +424,18 @@ export function recordPublicIp(ip) {
     alert('warning', 'Internet', `Öffentliche IP-Adresse hat sich geändert: ${known.ip} → ${ip}`);
   }
   return next;
+}
+
+// every address the line had, with first and last time seen; the very first entry starts when the setting did
+function rememberIp(ip, known) {
+  const now = Date.now();
+  const last = db.prepare('SELECT * FROM wan_ips ORDER BY first_seen DESC, id DESC LIMIT 1').get();
+  if (last?.ip === ip) {
+    db.prepare('UPDATE wan_ips SET last_seen = ? WHERE id = ?').run(now, last.id);
+    return;
+  }
+  const first = !last && known.ip === ip && known.since ? known.since : now;
+  db.prepare('INSERT INTO wan_ips (ip, first_seen, last_seen) VALUES (?, ?, ?)').run(ip, first, now);
 }
 
 async function watchPublicIp() {

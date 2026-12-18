@@ -9,6 +9,11 @@ import { RANGES, dayOverview, metricSeries, trafficSeries, uptimeOf } from '../n
 import { limitOf, parseJson } from '../netalerts.js';
 import { ignoreNeighbors, listNeighbors, neighborSources, neighborStatus, scanNeighbors } from '../netneigh.js';
 import { maintenanceInfo, normalizeWindows } from '../maintenance.js';
+import { buildPlan, dropLinksOf, linkValues, rackLive, savePositions } from '../netplan.js';
+import { DNS_TYPES, dnsLookup, tcpTest, traceroute, wake } from '../nettools.js';
+import { unifiPlan } from '../unifi.js';
+import { checkAddress, freeAddresses, subnetAddresses } from '../ipam.js';
+import { WAN_RANGES, checkWan, runSpeedTest, saveWanSettings, wanOverview, wanSeries, wanSummary } from '../wan.js';
 
 export const networkRouter = express.Router();
 
@@ -128,7 +133,9 @@ networkRouter.put('/net-devices/:id', (req, res) => {
 });
 
 networkRouter.delete('/net-devices/:id', (req, res) => {
-  db.prepare('DELETE FROM net_devices WHERE id = ?').run(Number(req.params.id));
+  const id = Number(req.params.id);
+  db.prepare('DELETE FROM net_devices WHERE id = ?').run(id);
+  dropLinksOf(`dev:${id}`);
   res.json({ ok: true });
 });
 
@@ -268,6 +275,81 @@ networkRouter.post('/net-neighbors/scan', ah(async (req, res) => {
 
 networkRouter.post('/net-neighbors/ignore', (req, res) => {
   ignoreNeighbors(req.body?.macs, req.body?.ignored !== false);
+  res.json({ ok: true });
+});
+
+// ---------- Tools ----------
+
+networkRouter.post('/tools/traceroute', ah(async (req, res) => res.json(await traceroute(req.body?.host, req.body?.hops))));
+networkRouter.post('/tools/dns', ah(async (req, res) => res.json(await dnsLookup(req.body?.name, req.body?.type, req.body?.server))));
+networkRouter.get('/tools/dns-types', (req, res) => res.json(DNS_TYPES));
+networkRouter.post('/tools/tcp', ah(async (req, res) => res.json(await tcpTest(req.body?.host, req.body?.port))));
+networkRouter.post('/net-devices/:id/wake', ah(async (req, res) => {
+  const d = db.prepare('SELECT id, hostname, ip, mac FROM net_devices WHERE id = ?').get(Number(req.params.id));
+  if (!d) throw new HttpError(404, 'Gerät nicht gefunden');
+  res.json(await wake(d));
+}));
+networkRouter.get('/rack-live', (req, res) => res.json(rackLive()));
+
+// ---------- Internet line ----------
+
+networkRouter.get('/wan', (req, res) => res.json(wanOverview()));
+networkRouter.get('/wan/series', (req, res) => res.json(wanSeries(WAN_RANGES.includes(req.query.range) ? req.query.range : 'day')));
+networkRouter.put('/wan/settings', (req, res) => res.json(saveWanSettings(req.body)));
+networkRouter.post('/wan/check', ah(async (req, res) => { await checkWan(); res.json(wanOverview()); }));
+networkRouter.post('/wan/speedtest', ah(async (req, res) => res.json(await runSpeedTest())));
+networkRouter.delete('/wan/speedtest', (req, res) => {
+  db.prepare('DELETE FROM wan_speed').run();
+  res.json({ ok: true });
+});
+
+// ---------- IP addresses ----------
+
+networkRouter.get('/subnets/free', ah(async (req, res) => res.json(await freeAddresses())));
+
+networkRouter.get('/subnets/check-ip', ah(async (req, res) => {
+  res.json(await checkAddress(String(req.query.ip || ''), Number(req.query.id) || null, req.query.mac ? String(req.query.mac) : null));
+}));
+
+networkRouter.get('/subnets/:id/addresses', ah(async (req, res) => {
+  const s = db.prepare('SELECT * FROM subnets WHERE id = ?').get(Number(req.params.id));
+  if (!s) throw new HttpError(404, 'Subnetz nicht gefunden');
+  res.json(await subnetAddresses(s));
+}));
+
+// ---------- Network plan ----------
+
+networkRouter.get('/net-plan', ah(async (req, res) => {
+  const { unifi, ...extra } = await unifiPlan();
+  res.json({ ...await buildPlan({ wan: wanSummary(), ...extra }), unifi: unifi || null });
+}));
+
+networkRouter.put('/net-plan/positions', (req, res) => res.json({ pos: savePositions(req.body) }));
+
+const linkRow = (id) => {
+  const row = db.prepare('SELECT * FROM net_links WHERE id = ?').get(id);
+  if (!row) throw new HttpError(404, 'Verbindung nicht gefunden');
+  return row;
+};
+
+networkRouter.post('/net-links', (req, res) => {
+  const v = linkValues(req.body || {});
+  // one entry per pair: drawing a connection again changes the one that is there
+  const same = db.prepare('SELECT id FROM net_links WHERE (a = @a AND b = @b) OR (a = @b AND b = @a)').all(v);
+  if (same.length) {
+    db.prepare('DELETE FROM net_links WHERE id IN (' + same.map((x) => Number(x.id)).join(',') + ')').run();
+  }
+  if (db.prepare('SELECT COUNT(*) AS n FROM net_links').get().n >= 5000) throw new HttpError(400, 'Zu viele Verbindungen');
+  res.json(insert('net_links', v));
+});
+
+networkRouter.put('/net-links/:id', (req, res) => {
+  const id = Number(req.params.id);
+  res.json(update('net_links', id, linkValues(req.body || {}, linkRow(id))));
+});
+
+networkRouter.delete('/net-links/:id', (req, res) => {
+  db.prepare('DELETE FROM net_links WHERE id = ?').run(Number(req.params.id));
   res.json({ ok: true });
 });
 

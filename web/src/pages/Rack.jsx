@@ -5,7 +5,7 @@ import {
 } from 'lucide-react';
 import { api, downloadBlob } from '../api.js';
 import { canEdit } from '../access.js';
-import { Field, Modal, toast } from '../components/ui.jsx';
+import { Field, Modal, toast, usePoll } from '../components/ui.jsx';
 import { RelatedList, useRelated } from '../components/Related.jsx';
 import { MODELS, MODEL_GROUPS, CABLE_COLORS, DEFAULT_PORTS, LEGACY_COLORS, portGroups, portList, isLight } from '../rackModels.js';
 
@@ -69,6 +69,8 @@ function firstFree(rack, device, side) {
   return null;
 }
 
+const speedText = (v) => (v >= 1e9 ? `${v / 1e9} Gbit/s` : `${Math.round(v / 1e6)} Mbit/s`);
+
 /* ---------- front-panel parts ---------- */
 
 function Port({ d, port, type, wiring }) {
@@ -76,6 +78,9 @@ function Port({ d, port, type, wiring }) {
   if (!wiring) return <i className={`rk-port ${type}`} data-n={n} />;
   const key = portKey(d.id, port.index);
   const link = wiring.links.get(key);
+  // link state from SNMP, when the switch is watched on the network page
+  const live = wiring.liveOf?.(d, port);
+  const liveText = live ? (live.up ? ` · Link${live.speed ? ` ${speedText(live.speed)}` : ''}` : ' · kein Link') : '';
   const armed = wiring.wire && wiring.wire.device === d.id && wiring.wire.port === port.index;
   return (
     <button
@@ -84,9 +89,10 @@ function Port({ d, port, type, wiring }) {
       style={link?.cable ? { '--c': link.cable.color || CABLE_COLORS[0][0] } : undefined}
       data-port={key}
       data-n={n}
-      title={link?.endpoint
+      data-live={live ? (live.up ? (live.speed && live.speed < 1e9 ? 'slow' : 'up') : 'down') : undefined}
+      title={(link?.endpoint
         ? `${port.label} → ${link.endpoint.hostname}${link.endpoint.ip ? ` (${link.endpoint.ip})` : ''}`
-        : link ? `${port.label} → ${link.otherName} · ${link.otherLabel}${link.cable.label ? ` (${link.cable.label})` : ''}` : `${port.label} · frei`}
+        : link ? `${port.label} → ${link.otherName} · ${link.otherLabel}${link.cable.label ? ` (${link.cable.label})` : ''}` : `${port.label} · frei`) + liveText}
       draggable={!link}
       onClick={(e) => { e.stopPropagation(); wiring.onPortClick(d, port); }}
       onMouseDown={(e) => e.stopPropagation()}
@@ -564,6 +570,8 @@ export default function Rack() {
 
   const load = () => api.get('/api/racks').then(setRacks).catch((e) => toast(e.message, true));
   const loadNetDevices = () => api.get('/api/net-devices').then(setNetDevices).catch(() => {});
+  const [rackLive, setRackLive] = useState({});
+  usePoll(() => api.get('/api/rack-live').then(setRackLive).catch(() => {}), 30000, []);
   useEffect(() => {
     load();
     loadNetDevices();
@@ -764,6 +772,15 @@ export default function Rack() {
   const wiring = {
     links,
     wire,
+    liveOf(d, port) {
+      const x = rackLive[d.id];
+      if (!x?.fresh) return null;
+      const l = String(port.label || '').toLowerCase();
+      const named = x.ports.find((p) => p.name.toLowerCase() === l || p.alias?.toLowerCase() === l);
+      if (named) return named;
+      // same number of ports on both sides: the order is the same
+      return x.ports.length === portList(d).length ? x.ports[port.index] || null : null;
+    },
     onPortClick(d, port) {
       const link = links.get(portKey(d.id, port.index));
       if (wire) {
