@@ -162,8 +162,10 @@ async function tokenRequest(params, c = cfg()) {
   return data;
 }
 
-// input: the full address of the redirect page, or just the code
-export async function connect(input) {
+// input: the full address of the redirect page, or just the code. requireState: the address came in through
+// /api/spotify/callback, i.e. a plain browser request without the portal's CSRF header; it must carry a state
+// from authUrl(), otherwise any page could link the portal to another Spotify account
+export async function connect(input, { requireState = false } = {}) {
   const c = cfg();
   const text = String(input || '').trim();
   if (!text) throw new HttpError(400, 'Bitte die Adresse aus der Adresszeile einfügen');
@@ -177,6 +179,7 @@ export async function connect(input) {
     state = u.searchParams.get('state');
     if (!code) throw new HttpError(400, 'In der Adresse steht kein Anmeldecode (…?code=…)');
   }
+  if (requireState && !state) throw new HttpError(400, 'Diese Anmeldung gehört nicht zu diesem Portal oder ist zu alt. Bitte „Bei Spotify anmelden“ erneut klicken.');
   if (state) {
     const { states } = mem();
     if (!states.has(state)) throw new HttpError(400, 'Diese Anmeldung gehört nicht zu diesem Portal oder ist zu alt. Bitte „Bei Spotify anmelden“ erneut klicken.');

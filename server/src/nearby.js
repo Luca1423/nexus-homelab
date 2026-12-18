@@ -1,4 +1,4 @@
-import { HttpError } from './util.js';
+import { HttpError, ownKey } from './util.js';
 
 // "In der Nähe" on the trip map: suggestions for places around the visible map area.
 // - OpenStreetMap places come from Nominatim special-phrase searches ("[tourism=museum]") bounded to the map view.
@@ -218,7 +218,7 @@ export async function nearby(cat, box, { nominatim, destination }) {
   const key = `${cat}|${box.s},${box.w},${box.n},${box.e}|${cat === 'wiki' ? destination || '' : ''}`;
   return cached(osmCache, key, 300, async () => {
     if (cat === 'wiki') return wikiCategory(box, destination);
-    if (!CATEGORIES[cat]) throw new HttpError(400, 'Unbekannte Kategorie');
+    if (!ownKey(CATEGORIES, cat)) throw new HttpError(400, 'Unbekannte Kategorie');
     const list = await osmCategory(cat, box, nominatim);
     const wd = await wikidata(list.map((x) => x.qid).filter(Boolean));
     for (const x of list) x.langs = wd.get(x.qid)?.links || 0;

@@ -1,7 +1,7 @@
 import express from 'express';
 import { db, getSetting, personalSchema, setSetting } from '../db.js';
 import { mayWrite } from '../access.js';
-import { HttpError, ah, isDate, isoDay, text } from '../util.js';
+import { HttpError, ah, isDate, isoDay, ownKey, text } from '../util.js';
 import { importImage } from './files.js';
 import { fetchPage } from '../webfetch.js';
 import { ldBlocks, lower, metaOf, stripTags, typeIs } from '../html.js';
@@ -606,7 +606,7 @@ const planRows = (from, to) => db.prepare(`SELECT p.*, r.title AS recipe_title, 
 function planValues(b, prev = {}) {
   const v = { ...prev };
   if ('date' in b || !prev.date) { if (!isDate(b.date)) throw new HttpError(400, 'Ungültiges Datum'); v.date = b.date; }
-  if ('meal' in b || !prev.meal) v.meal = MEALS[b.meal] ? b.meal : prev.meal || 'dinner';
+  if ('meal' in b || !prev.meal) v.meal = ownKey(MEALS, b.meal) ? b.meal : prev.meal || 'dinner';
   if ('recipe_id' in b) {
     v.recipe_id = Number(b.recipe_id) || null;
     if (v.recipe_id && !db.prepare('SELECT id FROM recipes WHERE id = ?').get(v.recipe_id)) throw new HttpError(400, 'Das Rezept gibt es nicht');

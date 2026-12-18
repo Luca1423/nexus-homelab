@@ -319,7 +319,10 @@ async function checkAllServices() {
 
 const intentional = new Map();
 export function markIntentional(vmid) {
-  intentional.set(Number(vmid), Date.now());
+  const now = Date.now();
+  // only the last ten minutes count (recentAction below); older marks are dropped so the map can't keep growing
+  for (const [id, at] of intentional) if (now - at >= 10 * 60 * 1000) intentional.delete(id);
+  intentional.set(Number(vmid), now);
 }
 
 let lastGuests = null; // vmid -> { status, node }

@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -409,7 +410,8 @@ async function pdfFromUpload(req, title) {
   }
   if (file) {
     if (file.buffer.subarray(0, 5).toString('latin1') !== '%PDF-') throw new HttpError(400, 'Bitte ein PDF oder Fotos hochladen');
-    const tmp = path.join(os.tmpdir(), `nexus-letter-${process.pid}-${Date.now()}.pdf`);
+    // random part: two uploads in the same millisecond must not share (and delete) one file
+    const tmp = path.join(os.tmpdir(), `nexus-letter-${process.pid}-${Date.now()}-${crypto.randomBytes(6).toString('hex')}.pdf`);
     fs.writeFileSync(tmp, file.buffer);
     try {
       return { buf: file.buffer, pages: await pageCount(tmp) };

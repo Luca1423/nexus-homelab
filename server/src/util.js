@@ -17,6 +17,9 @@ export function toDb(value) {
 // shared input helpers for the route modules
 export const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 export const isDate = (v) => DATE_RE.test(String(v || '')) && !Number.isNaN(Date.parse(v));
+// a request value as a key of a fixed lookup table: only the table's own keys count, so "constructor" or
+// "__proto__" don't reach Object.prototype
+export const ownKey = (table, key) => typeof key === 'string' && Object.hasOwn(table, key);
 // local calendar day (YYYY-MM-DD), not the UTC one
 export const isoDay = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 // trimmed, capped string or null

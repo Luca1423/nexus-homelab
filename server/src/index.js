@@ -130,6 +130,8 @@ if (fs.existsSync(publicDir)) {
 app.use((err, req, res, next) => {
   const status = err.status || (err.code === 'LIMIT_FILE_SIZE' ? 413 : err.name === 'MulterError' ? 400 : 500);
   if (status >= 500) console.error(err);
+  // a stream (file, image proxy) that fails after it started can't get a JSON answer any more; Express closes it
+  if (res.headersSent) return next(err);
   res.status(status).json({ error: err.message || 'Serverfehler', code: err.code });
 });
 

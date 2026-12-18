@@ -12,7 +12,7 @@ spotifyRouter.post('/spotify/connect', ah(async (req, res) => res.json(await sp.
 spotifyRouter.get('/spotify/callback', async (req, res) => {
   const back = (q) => res.redirect(303, `/settings/spotify?${new URLSearchParams(q)}`);
   try {
-    const r = await sp.connect(`?${new URLSearchParams(Object.entries(req.query).map(([k, v]) => [k, String(v)]))}`);
+    const r = await sp.connect(`?${new URLSearchParams(Object.entries(req.query).map(([k, v]) => [k, String(v)]))}`, { requireState: true });
     back({ spotify: 'ok', name: r.user?.name || '' });
   } catch (e) {
     back({ spotify_error: e.message });

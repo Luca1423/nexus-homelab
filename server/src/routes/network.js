@@ -1,6 +1,6 @@
 import express from 'express';
 import { db } from '../db.js';
-import { HttpError, ah, text } from '../util.js';
+import { HttpError, ah, ownKey, text } from '../util.js';
 import { pick, insert, update, validateSwitchPort } from './data.js';
 import { pingHost } from '../monitor.js';
 import { checkNetDevice, startScan, scanStatus } from '../netmon.js';
@@ -152,12 +152,12 @@ networkRouter.put('/net-devices/:id/port-watch', (req, res) => {
 
 networkRouter.get('/net-devices/:id/stats', (req, res) => {
   const d = detail(req.params.id);
-  const range = RANGES[req.query.range] ? req.query.range : 'day';
+  const range = ownKey(RANGES, req.query.range) ? req.query.range : 'day';
   res.json({ series: metricSeries(d.id, range), uptime: uptimeOf(d.id) });
 });
 
 networkRouter.get('/net-devices/:id/ports/:port/traffic', (req, res) => {
-  const range = RANGES[req.query.range] ? req.query.range : 'day';
+  const range = ownKey(RANGES, req.query.range) ? req.query.range : 'day';
   res.json(trafficSeries(Number(req.params.id), Number(req.params.port), range));
 });
 

@@ -5,7 +5,7 @@ import { sendNtfy } from '../ntfy.js';
 import { sendMail } from '../mailer.js';
 import { parseWindows } from '../maintenance.js';
 import { allNodeWindows } from '../pvemaint.js';
-import { HttpError, ah, isDate, isoDay, text, optDate } from '../util.js';
+import { HttpError, ah, isDate, isoDay, ownKey, text, optDate } from '../util.js';
 import { moduleJob, moduleOn, urlFilter } from '../modules.js';
 
 // Planer: tasks in lists, own calendar events, and read-only calendar layers built from what the
@@ -293,7 +293,14 @@ async function wasteGet(service, params, ttl = 0) {
     .catch((e) => { throw new HttpError(502, `Abfallkalender nicht erreichbar (${e.cause?.code || e.message})`); });
   if (!res.ok) throw new HttpError(502, `Abfallkalender antwortet mit ${res.status}`);
   const value = await res.json().catch(() => { throw new HttpError(502, 'Abfallkalender liefert keine gültigen Daten'); });
-  if (ttl) wasteCache.set(url, { at: Date.now(), value });
+  if (ttl) {
+    // the address holds values from the request (city_id …), so the cache must not grow without end
+    if (wasteCache.size >= 200) {
+      for (const [k, v] of wasteCache) if (Date.now() - v.at >= DAY) wasteCache.delete(k);
+      if (wasteCache.size >= 200) wasteCache.clear();
+    }
+    wasteCache.set(url, { at: Date.now(), value });
+  }
   return value;
 }
 
@@ -817,7 +824,7 @@ plannerRouter.put('/planner/settings', ah(async (req, res) => {
   const next = {
     ...prev,
     layers: Object.fromEntries(Object.keys(LAYERS).map((k) => [k, b.layers && k in b.layers ? !!b.layers[k] : prev.layers[k]])),
-    state: STATES[b.state] ? b.state : prev.state,
+    state: ownKey(STATES, b.state) ? b.state : prev.state,
     summary: 'summary' in b ? !!b.summary : prev.summary,
     summaryHour: 'summaryHour' in b ? hour(b.summaryHour, 7) : prev.summaryHour,
     wasteReminder: 'wasteReminder' in b ? !!b.wasteReminder : prev.wasteReminder,
@@ -904,7 +911,8 @@ plannerRouter.post('/planner/summary/test', ah(async (req, res) => {
 
 // ---------- ICS feed (no login; the token in the address is the key) ----------
 
-const icsEscape = (s) => String(s || '').replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/,/g, '\\,').replace(/\r?\n/g, '\\n');
+// a lone \r ends the line for many calendar programs as well, so it is escaped like \n (no forged ICS lines)
+const icsEscape = (s) => String(s || '').replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/,/g, '\\,').replace(/\r\n|\r|\n/g, '\\n');
 // lines longer than 75 octets are folded
 const fold = (line) => {
   const buf = Buffer.from(line, 'utf8');

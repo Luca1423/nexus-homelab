@@ -100,6 +100,8 @@ systemRouter.post('/proxmox/console/:type/:vmid', ah(async (req, res) => {
 }));
 
 systemRouter.post('/proxmox/action/:type/:vmid/:action', ah(async (req, res) => {
+  // same check as guestAction(), but before the VMID is remembered
+  if (!/^\d+$/.test(req.params.vmid)) throw new HttpError(400, 'Ungültige VMID');
   markIntentional(req.params.vmid);
   res.json({ task: await guestAction(req.params.type, req.params.vmid, req.params.action) });
 }));

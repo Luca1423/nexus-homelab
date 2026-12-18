@@ -279,18 +279,25 @@ authRouter.post('/login', ah(async (req, res) => {
 }));
 
 authRouter.post('/login/2fa', ah(async (req, res) => {
-  const t = tickets.get(String(req.body?.ticket || ''));
+  // one key for reading and deleting: a ticket sent as ["…"] must not stay usable after 5 wrong codes or a login
+  const key = String(req.body?.ticket || '');
+  const t = tickets.get(key);
   if (!t || t.expires < Date.now()) throw new HttpError(401, 'Die Anmeldung ist abgelaufen. Bitte noch einmal mit Passwort anmelden.');
   const user = db.prepare('SELECT * FROM users WHERE id = ?').get(t.userId);
+  if (!user) {
+    // the account was deleted between password and code
+    tickets.delete(key);
+    throw new HttpError(401, 'Die Anmeldung ist abgelaufen. Bitte noch einmal mit Passwort anmelden.');
+  }
   assertNotLocked(req, user.username);
   const how = checkSecondFactor(user, req.body?.code);
   if (!how) {
     t.tries++;
-    if (t.tries >= 5) tickets.delete(req.body.ticket);
+    if (t.tries >= 5) tickets.delete(key);
     failLogin(req, user.username, '2fa');
     throw new HttpError(401, t.tries >= 5 ? 'Zu viele falsche Codes. Bitte noch einmal mit Passwort anmelden.' : 'Der Code ist falsch oder abgelaufen');
   }
-  tickets.delete(req.body.ticket);
+  tickets.delete(key);
   succeedLogin(req, user);
   startSession(req, res, user.id);
   const left = JSON.parse(db.prepare('SELECT recovery_codes FROM users WHERE id = ?').get(user.id).recovery_codes || '[]').length;

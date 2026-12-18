@@ -4,7 +4,7 @@ import express from 'express';
 import multer from 'multer';
 import { addColumn, db, filesRoot, getSetting, keepUser, personalAlert, personalSchema, setSetting, userDir, ALERT_DEFAULTS } from '../db.js';
 import { can } from '../access.js';
-import { HttpError, ah, isDate, isoDay, text, optDate } from '../util.js';
+import { HttpError, ah, isDate, isoDay, ownKey, text, optDate } from '../util.js';
 import { stripTags } from '../html.js';
 import { sendNtfy } from '../ntfy.js';
 import { sendMail } from '../mailer.js';
@@ -1010,7 +1010,7 @@ travelRouter.post('/travel/trips/:id/finance', (req, res) => {
   let added = 0;
   db.transaction(() => {
     for (const e of entries) {
-      const [table, col] = COST_TABLES[e.type] || [];
+      const [table, col] = (ownKey(COST_TABLES, e.type) && COST_TABLES[e.type]) || [];
       if (!table) continue;
       const row = db.prepare(`SELECT * FROM ${table} WHERE id = ? AND trip_id = ?`).get(Number(e.id), trip.id);
       if (!row || !row[col] || row.fin_tx_id || (e.type === 'packing' && row.buy !== 2)) continue;
@@ -1033,7 +1033,7 @@ travelRouter.post('/travel/trips/:id/finance', (req, res) => {
 
 // takes a transferred cost back out of Finanzen
 travelRouter.delete('/travel/finance/:type/:id', (req, res) => {
-  const [table] = COST_TABLES[req.params.type] || [];
+  const [table] = (ownKey(COST_TABLES, req.params.type) && COST_TABLES[req.params.type]) || [];
   if (!table) throw new HttpError(400, 'Ungültiger Typ');
   const row = db.prepare(`SELECT id, fin_tx_id FROM ${table} WHERE id = ?`).get(Number(req.params.id));
   if (!row) throw new HttpError(404, 'Eintrag nicht gefunden');

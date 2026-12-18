@@ -30,6 +30,8 @@ const licenseLabel = (x) => {
   return `CC ${l.toUpperCase()}${x.license_version ? ` ${x.license_version}` : ''}`;
 };
 const SOURCES = { flickr: 'Flickr', wikimedia: 'Wikimedia Commons' };
+// the credit links come from third parties and end up as links on the trip page: web addresses only
+const webUrl = (u) => (typeof u === 'string' && /^https?:\/\//i.test(u) ? u : null);
 
 const item = (x) => ({
   id: x.id,
@@ -89,10 +91,10 @@ export async function download(id) {
       source: SOURCES[x.source] || x.source || 'Openverse',
       title: x.title || '',
       creator: x.creator || '',
-      creatorUrl: x.creator_url || null,
+      creatorUrl: webUrl(x.creator_url),
       license: licenseLabel(x),
-      licenseUrl: x.license_url || null,
-      url: x.foreign_landing_url || null,
+      licenseUrl: webUrl(x.license_url),
+      url: webUrl(x.foreign_landing_url),
     },
   };
 }

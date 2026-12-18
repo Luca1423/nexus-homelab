@@ -15,7 +15,7 @@ export const haState = (s) => ({
   device_class: s.attributes?.device_class || null,
   icon: s.attributes?.icon || null,
   changed: s.last_changed,
-  toggle: TOGGLE_DOMAINS.has(s.entity_id.split('.')[0]),
+  toggle: TOGGLE_DOMAINS.has(String(s.entity_id || '').split('.')[0]),
 });
 
 const insecure = new Agent({ connect: { rejectUnauthorized: false } });
@@ -48,8 +48,13 @@ export function snapshot() {
 function emit() {
   clearTimeout(emitTimer);
   emitTimer = setTimeout(() => {
-    const data = snapshot();
-    for (const fn of listeners) fn(data);
+    // runs in a timer: an exception here would end the whole server process
+    try {
+      const data = snapshot();
+      for (const fn of listeners) fn(data);
+    } catch (e) {
+      console.error('Home Assistant: Aktualisierung fehlgeschlagen', e);
+    }
   }, 120);
 }
 
@@ -89,9 +94,10 @@ function connect() {
   let nextId = 1;
   const send = (msg) => socket.send(JSON.stringify({ id: nextId++, ...msg }));
 
-  socket.onmessage = (ev) => {
+  const handleMessage = (ev) => {
     let msg;
     try { msg = JSON.parse(ev.data); } catch { return; }
+    if (!msg || typeof msg !== 'object') return;
     if (msg.type === 'auth_required') {
       socket.send(JSON.stringify({ type: 'auth', access_token: c.token.trim() }));
     } else if (msg.type === 'auth_invalid') {
@@ -102,17 +108,27 @@ function connect() {
     } else if (msg.type === 'auth_ok') {
       send({ type: 'get_states' });
       send({ type: 'subscribe_events', event_type: 'state_changed' });
-    } else if (msg.type === 'result' && msg.id === 1 && msg.success) {
-      states = new Map(msg.result.map((s) => [s.entity_id, s]));
+    } else if (msg.type === 'result' && msg.id === 1 && msg.success && Array.isArray(msg.result)) {
+      states = new Map(msg.result.filter((s) => s && typeof s.entity_id === 'string').map((s) => [s.entity_id, s]));
       connected = true;
       error = null;
       backoff = 5000;
       emit();
-    } else if (msg.type === 'event' && msg.event?.event_type === 'state_changed') {
+    } else if (msg.type === 'event' && msg.event?.event_type === 'state_changed' && msg.event.data) {
       const { entity_id: id, new_state: next } = msg.event.data;
-      if (next) states.set(id, next);
+      if (typeof id !== 'string') return;
+      if (next && typeof next === 'object') states.set(id, { ...next, entity_id: id });
       else states.delete(id);
       if (connected && config().entities.includes(id)) emit();
+    }
+  };
+  // an exception thrown in a WebSocket event handler would end the whole server process,
+  // so an unexpected answer from Home Assistant is only logged
+  socket.onmessage = (ev) => {
+    try {
+      handleMessage(ev);
+    } catch (e) {
+      console.error('Home Assistant: unerwartete Nachricht', e);
     }
   };
   socket.onerror = () => {

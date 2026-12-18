@@ -1,6 +1,6 @@
 import express from 'express';
 import { db, personalSchema } from '../db.js';
-import { HttpError, ah, isDate } from '../util.js';
+import { HttpError, ah, isDate, ownKey } from '../util.js';
 import { stripTags } from '../html.js';
 import { bookExpense } from './finance.js';
 
@@ -88,10 +88,10 @@ function syncBooking(meal, book) {
 
 function mealValues(b, prev = {}) {
   const v = { ...prev };
-  if ('meal' in b || !prev.meal) v.meal = MEALS[b.meal] ? b.meal : prev.meal || 'lunch';
+  if ('meal' in b || !prev.meal) v.meal = ownKey(MEALS, b.meal) ? b.meal : prev.meal || 'lunch';
   if ('title' in b) v.title = String(b.title ?? '').trim().slice(0, 160) || null;
   if ('place' in b) v.place = String(b.place ?? '').trim().slice(0, 120) || null;
-  if ('source' in b || !prev.source) v.source = SOURCES[b.source] ? b.source : prev.source || 'home';
+  if ('source' in b || !prev.source) v.source = ownKey(SOURCES, b.source) ? b.source : prev.source || 'home';
   if ('cost' in b) v.cost = optCost(b.cost);
   return v;
 }

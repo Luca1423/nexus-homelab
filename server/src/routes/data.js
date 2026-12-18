@@ -1,6 +1,6 @@
 import express from 'express';
 import { allUsers, db, runAs } from '../db.js';
-import { HttpError, toDb } from '../util.js';
+import { HttpError, ownKey, toDb } from '../util.js';
 import { dropElements, stripTags } from '../html.js';
 import { checkService, hourlyBuckets } from '../monitor.js';
 import { maintenanceInfo, normalizeWindows, inMaintenance } from '../maintenance.js';
@@ -203,7 +203,7 @@ const STAT_RANGES = { hour: [3600000, 60000], day: [86400000, 900000], week: [7 
 dataRouter.get('/services/:id/stats', (req, res) => {
   const id = Number(req.params.id);
   const now = Date.now();
-  const [span, step] = STAT_RANGES[req.query.range] || STAT_RANGES.day;
+  const [span, step] = STAT_RANGES[ownKey(STAT_RANGES, req.query.range) ? req.query.range : 'day'];
   const from = now - span;
   const series = db.prepare(`SELECT CAST((ts - ?) / ? AS INTEGER) AS b, AVG(ok) AS up, AVG(CASE WHEN ok = 1 THEN latency END) AS latency
     FROM service_checks WHERE service_id = ? AND ts > ? GROUP BY b ORDER BY b`).all(from, step, id, from)

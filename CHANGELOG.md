@@ -2,6 +2,16 @@
 
 Nexus liest diese Datei für den Hinweis „Update verfügbar“. Neue Versionen kommen nach oben, jede Änderung ist ein Punkt.
 
+## 1.5.2 – 18.12.2026
+
+- Sicherheit: Eine unerwartete Nachricht von Home Assistant kann Nexus nicht mehr zum Absturz bringen.
+- Sicherheit: Bei der Zwei-Faktor-Anmeldung gilt die Grenze von fünf falschen Codes jetzt in jedem Fall, und eine begonnene Anmeldung lässt sich nicht ein zweites Mal verwenden.
+- Sicherheit: Über Texte in Aufgaben und Terminen lassen sich keine fremden Einträge mehr in den abonnierten Kalender (ICS-Link) schmuggeln.
+- Sicherheit: Die Spotify-Rückleitung verbindet nur noch eine Anmeldung, die in deinem Nexus gestartet wurde. Ein fremder Link kann Nexus nicht mehr mit einem anderen Spotify-Konto verbinden.
+- Ungewöhnliche Werte in Anfragen führen nicht mehr zu Serverfehlern oder unsinnigen Einträgen, etwa bei Mahlzeiten im Tagebuch oder bei Zeiträumen in Statistiken.
+- Interne Zwischenspeicher wachsen nicht mehr unbegrenzt, und zwei gleichzeitig hochgeladene Brief-PDFs kommen sich nicht mehr in die Quere.
+- Aktualisierte Abhängigkeiten ohne Änderung an der Bedienung, darunter ws, vite und dompurify.
+
 ## 1.5.1 – 17.12.2026
 
 - Sicherheit: Rezept-Import und Bilder per Link rufen keine Adressen im Heimnetz mehr ab, auch nicht über Weiterleitungen. Bilder von eigenen Geräten lädst du stattdessen als Datei hoch.
