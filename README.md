@@ -1,5 +1,7 @@
 # Nexus
 
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/Majesto1423/nexus-homelab/badge)](https://scorecard.dev/viewer/?uri=github.com/Majesto1423/nexus-homelab)
+
 Dokumentation, Monitoring und Verwaltung für Homelab und mehr: Proxmox-Monitoring mit VM-Steuerung, Dienste mit Uptime-Checks und Einbettung, visueller Serverschrank, Dokumentation mit PDF-Export, Netzwerk/IP-Doku mit Überwachung per Ping und SNMP, automatischem Netzplan, Internet-Überwachung und UniFi-Anschluss, Inventar, Dateiablage und E-Mail-Benachrichtigungen.
 
 ![Dashboard mit Terminen, Wetter, Essensplan, Finanzen und Homelab-Status](docs/screenshots/dashboard.webp)
@@ -27,6 +29,7 @@ Alle Bilder zeigen erfundene Beispieldaten. Kartendaten: © [OpenStreetMap-Mitwi
 > - Es gibt mehrere [Benutzer](#benutzer) mit eigenen Daten und Rechten pro Modul. Wer Admin ist oder an den Server kommt, kann über das Backup aber an alle Daten.
 > - Nexus ist für das Heimnetz gedacht. Gib es nicht direkt ins Internet frei, sondern nutze unterwegs ein VPN.
 > - Zugangsdaten zu deinen Diensten liegen unverschlüsselt in den Datenbanken unter `data/`. Schütze den Ordner `data/` und deine Backups entsprechend.
+> - Sicherheitslücken bitte nicht öffentlich melden, sondern wie in [SECURITY.md](SECURITY.md) beschrieben.
 
 ## Installation
 
