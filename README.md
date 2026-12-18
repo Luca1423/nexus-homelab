@@ -1,6 +1,6 @@
 # Nexus
 
-Dokumentation, Monitoring und Verwaltung für Homelab und mehr: Proxmox-Monitoring mit VM-Steuerung, Dienste mit Uptime-Checks und Einbettung, visueller Serverschrank, Dokumentation mit PDF-Export, Netzwerk/IP-Doku mit Überwachung per Ping und SNMP, Inventar, Dateiablage und E-Mail-Benachrichtigungen.
+Dokumentation, Monitoring und Verwaltung für Homelab und mehr: Proxmox-Monitoring mit VM-Steuerung, Dienste mit Uptime-Checks und Einbettung, visueller Serverschrank, Dokumentation mit PDF-Export, Netzwerk/IP-Doku mit Überwachung per Ping und SNMP, automatischem Netzplan, Internet-Überwachung und UniFi-Anschluss, Inventar, Dateiablage und E-Mail-Benachrichtigungen.
 
 ![Dashboard mit Terminen, Wetter, Essensplan, Finanzen und Homelab-Status](docs/screenshots/dashboard.webp)
 
@@ -155,6 +155,38 @@ docker compose up -d
 | `Sys.Modify` | Liste der verfügbaren Proxmox-Updates. Erlaubt dem Token auch Änderungen am Node |
 | `VM.Backup` und `Datastore.AllocateSpace` | Nur nötig, wenn Nexus auch Backup-Dateien sehen soll, zu denen es kein Protokoll mehr gibt. Erlaubt dem Token auch, Backups anzulegen. Die Backup-Überwachung läuft ohne diese Rechte |
 | `SDN.Audit` | Details zu Bridges unter *Proxmox → Netzwerk*. Pfad `/sdn/zones/localnetwork`, sonst wie oben |
+
+## Netzwerk
+
+Im Modul Netzwerk dokumentierst und überwachst du deine Geräte, Subnetze und VLANs. Dazu gehören:
+
+- **Netzplan:** entsteht automatisch aus Geräten, Serverschrank, Proxmox und Diensten. Eigene Verbindungen ziehst du mit der Maus, der Plan zeigt den Live-Zustand und lässt sich als SVG oder PNG speichern. Auf dem Dashboard gibt es ihn als Modul.
+- **IP-Adressen:** Unter *Subnetze & VLANs* zeigt ein Raster jede Adresse eines Subnetzes (bis /22) mit Belegung und Konflikten. Der Geräte-Editor schlägt die nächste freie IP vor.
+- **Internet:** Nexus prüft die Verbindung jede Minute, listet Ausfälle mit Ursache (Router oder Leitung), meldet längere Ausfälle und merkt sich deine öffentlichen IP-Adressen. Der Geschwindigkeitstest über Cloudflare (`speed.cloudflare.com`) läuft nur, wenn du ihn startest oder einschaltest.
+- **Werkzeuge:** Ping, Traceroute, DNS-Abfrage, Port-Test, Wake-on-LAN und Netzwerkscan.
+- **SNMP:** CPU, RAM, Ports und Verlauf von Routern, Switches und Druckern (v1, v2c und v3). Im Serverschrank zeigen Switch-Ports ihren Zustand als LED.
+
+### UniFi
+
+Mit einem UniFi-Controller (Dream Machine, Cloud Gateway, Cloud Key oder selbst betrieben) zeigt der Netzplan, wer an welchem Switch-Port und Access Point hängt, und „Neu im Netz“ übernimmt die Namen der Clients. Nexus liest nur und ändert nichts am Controller.
+
+1. In **UniFi Network** in der linken Seitenleiste *Integrationen* öffnen und einen API-Schlüssel erstellen (UniFi Network 9 oder neuer). Ein Schlüssel aus dem Site Manager (unifi.ui.com) funktioniert nicht.
+2. In Nexus unter *Einstellungen → UniFi* die Adresse des Controllers (z. B. `https://192.168.1.1`) und den Schlüssel eintragen.
+3. „TLS-Zertifikat prüfen“ bei selbstsigniertem Zertifikat ausgeschaltet lassen, *Verbindung testen* und speichern.
+
+Nimmt der Controller den Schlüssel nur über die neue offizielle Schnittstelle an, sieht Nexus, an welchem Gerät ein Client hängt, aber nicht an welchem Port.
+
+### Wake-on-LAN
+
+Nexus schickt das Weckpaket an die Broadcast-Adresse des Subnetzes. Aus einem Docker-Container kommt so ein Paket nur heraus, wenn der Docker-Host Broadcasts weiterleitet:
+
+```bash
+sudo sysctl -w net.ipv4.conf.all.bc_forwarding=1 net.ipv4.conf.default.bc_forwarding=1
+# zusätzlich für die Bridge des Compose-Netzes (Name mit `ip link` nachsehen):
+sudo sysctl -w net.ipv4.conf.br-xxxxxxxxxxxx.bc_forwarding=1
+```
+
+Damit das einen Neustart übersteht, die Zeilen als `net.ipv4.conf.all.bc_forwarding = 1` usw. in eine Datei unter `/etc/sysctl.d/` schreiben. Ob das Paket ein anderes VLAN erreicht, entscheidet dein Router.
 
 ## Filme & Serien (TMDB)
 
