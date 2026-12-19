@@ -185,8 +185,18 @@ public class PortalPlugin extends Plugin {
     }
 
     private void showStartPage(String error) {
-        String url = bridge.getLocalUrl() + "/" + (error == null ? "" : "?error=" + Uri.encode(error));
+        String url = bridge.getLocalUrl() + "/" + (error == null ? "" : "?error=" + Uri.encode(error) + (localNetworkAllowed() ? "" : "&lan=0"));
         bridge.executeOnMainThread(() -> bridge.getWebView().loadUrl(url));
+    }
+
+    /** loads the portal once Android 17+ has asked for the local network permission (MainActivity.withLocalNetwork) */
+    private void withLocalNetwork(Runnable load) {
+        if (getActivity() instanceof MainActivity) ((MainActivity) getActivity()).withLocalNetwork(load);
+        else load.run();
+    }
+
+    private boolean localNetworkAllowed() {
+        return !(getActivity() instanceof MainActivity) || ((MainActivity) getActivity()).localNetworkAllowed();
     }
 
     private static final String SPOTIFY = "com.spotify.music";
@@ -299,7 +309,16 @@ public class PortalPlugin extends Plugin {
             String path = pendingPath;
             pendingPath = null;
             String target = path == null ? url : url.replaceAll("/+$", "") + path;
-            bridge.executeOnMainThread(() -> bridge.getWebView().loadUrl(target));
+            bridge.executeOnMainThread(() -> withLocalNetwork(() -> bridge.getWebView().loadUrl(target)));
+        }
+
+        /** start page, after the local network permission was refused: the app's page in the system settings */
+        @JavascriptInterface
+        public void openAppSettings() {
+            if (!onStartPage()) return;
+            bridge.executeOnMainThread(() -> {
+                if (getActivity() instanceof MainActivity) ((MainActivity) getActivity()).openAppSettings();
+            });
         }
 
         @JavascriptInterface
@@ -369,7 +388,7 @@ public class PortalPlugin extends Plugin {
                     prefs.edit().putString("server", url).apply();
                     updateChecked = false;
                     clearHistory = true; // "back" must not lead to pages of the old server
-                    bridge.getWebView().loadUrl(url);
+                    withLocalNetwork(() -> bridge.getWebView().loadUrl(url));
                 });
             });
         }

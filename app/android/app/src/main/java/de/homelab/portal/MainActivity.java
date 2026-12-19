@@ -1,9 +1,11 @@
 package de.homelab.portal;
 
+import android.Manifest;
 import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -23,7 +25,10 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
+import androidx.activity.EdgeToEdge;
 import androidx.activity.OnBackPressedCallback;
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.appcompat.app.AlertDialog;
 import androidx.biometric.BiometricManager;
 import androidx.biometric.BiometricPrompt;
@@ -51,6 +56,10 @@ public class MainActivity extends BridgeActivity {
     private boolean warnedNoDeviceLock = false;
     private long backgroundSince = 0;
     private Runnable pendingUpdateDialog; // shown once the app is unlocked
+    // Android 17+: connections into the home network need the "local network" permission, the WebView's too
+    private Runnable afterLocalNetwork; // portal load waiting for the permission dialog
+    private final ActivityResultLauncher<String> localNetworkRequest =
+        registerForActivityResult(new ActivityResultContracts.RequestPermission(), granted -> runAfterLocalNetwork());
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -59,6 +68,7 @@ public class MainActivity extends BridgeActivity {
         PortalPlugin.pendingPath = portalPath(getIntent());
         registerPlugin(PortalPlugin.class);
         super.onCreate(savedInstanceState);
+        EdgeToEdge.enable(this);
         buildLockView();
 
         // back button walks the WebView history (portal pages, then the start page) before leaving the app
@@ -332,6 +342,41 @@ public class MainActivity extends BridgeActivity {
             pendingUpdateDialog = null;
             show.run();
         }
+        if (afterLocalNetwork != null) {
+            if (localNetworkAllowed()) runAfterLocalNetwork();
+            else localNetworkRequest.launch(Manifest.permission.ACCESS_LOCAL_NETWORK);
+        }
+    }
+
+    /** true if the app may connect into the home network; before Android 17 there is no such permission */
+    boolean localNetworkAllowed() {
+        return Build.VERSION.SDK_INT < 37
+            || ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_LOCAL_NETWORK) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    /**
+     * Runs load once Android 17+ has asked for the local network permission, whatever the answer: a portal
+     * on the internet works without it, one in the home network then fails and the start page explains why.
+     * While the app is locked the system dialog waits, so it never covers the fingerprint prompt.
+     */
+    void withLocalNetwork(Runnable load) {
+        if (localNetworkAllowed()) {
+            load.run();
+            return;
+        }
+        afterLocalNetwork = load;
+        if (!locked) localNetworkRequest.launch(Manifest.permission.ACCESS_LOCAL_NETWORK);
+    }
+
+    private void runAfterLocalNetwork() {
+        Runnable load = afterLocalNetwork;
+        afterLocalNetwork = null;
+        if (load != null) load.run();
+    }
+
+    /** the app's page in the system settings, where a refused permission can be granted later */
+    void openAppSettings() {
+        startActivity(new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", getPackageName(), null)));
     }
 
     /** called by PortalPlugin when the portal's "Dateien" holds a newer homelab-x.y.z.apk */

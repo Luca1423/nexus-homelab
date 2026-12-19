@@ -247,6 +247,8 @@ Tests (Node 22, kein Internet nötig): `cd server && npm test`. Jede Testdatei s
 
 Die App in `app/` ist eine Hülle um die Weboberfläche. `app/build.sh` baut sie komplett in Docker nach `app/dist/homelab.apk` und legt beim ersten Mal einen eigenen Signierschlüssel in `app/keystore/` an. Sichere ihn: Updates brauchen denselben Schlüssel. Beim ersten Start fragt die App nach der Adresse deines Portals.
 
+Die App läuft ab Android 8. Ab Android 17 fragt sie vor dem Verbinden nach der Berechtigung für das lokale Netzwerk (*Geräte in der Nähe*). Ohne sie erreicht sie keinen Server in deinem Heimnetz, einen Server im Internet schon.
+
 Liegt Nexus auf demselben Rechner, kopiert das Skript die App außerdem nach *Dateien → Gemeinsam*. Von dort können alle sie herunterladen und installieren, die Dateien sehen dürfen. Neue Versionen bietet die App danach von selbst an.
 
 ## Lizenz

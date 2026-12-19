@@ -4,7 +4,13 @@
 set -e
 cd "$(dirname "$0")"
 
-docker image inspect homelab-app-builder >/dev/null 2>&1 || docker build -t homelab-app-builder -f Dockerfile.build .
+# the builder image is tagged with a hash of Dockerfile.build: a changed build environment (new Node, SDK …) builds a new one
+BUILDER="homelab-app-builder:$(sha256sum Dockerfile.build | cut -c1-12)"
+if ! docker image inspect "$BUILDER" >/dev/null 2>&1; then
+  docker build -t "$BUILDER" -f Dockerfile.build .
+  # older builder images are about 2 GB each
+  docker images homelab-app-builder --format '{{.Repository}}:{{.Tag}}' | grep -vxF "$BUILDER" | xargs -r docker rmi >/dev/null 2>&1 || true
+fi
 
 VERSION=$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' package.json | head -1)
 # 1.2.3 → 10203
@@ -13,8 +19,9 @@ CODE=$(echo "$VERSION" | awk -F. '{ printf "%d", $1*10000 + $2*100 + $3 }')
 mkdir -p dist .cache
 docker run --rm -u "$(id -u):$(id -g)" \
   -e HOME=/work/.cache/home -e GRADLE_USER_HOME=/work/.cache/gradle -e npm_config_cache=/work/.cache/npm \
-  -v "$PWD":/work -w /work homelab-app-builder sh -ec "
-    [ -d node_modules ] || npm ci --no-audit --no-fund
+  -v "$PWD":/work -w /work "$BUILDER" sh -ec "
+    # reinstall whenever package-lock.json changed (e.g. a new Capacitor version), not only on the first build
+    sha256sum package-lock.json | cmp -s - node_modules/.lock-hash 2>/dev/null || { npm ci --no-audit --no-fund; sha256sum package-lock.json > node_modules/.lock-hash; }
     if [ ! -f keystore/keystore.properties ]; then
       mkdir -p keystore
       PASS=\$(head -c 24 /dev/urandom | base64 | tr -dc A-Za-z0-9)
@@ -23,7 +30,7 @@ docker run --rm -u "$(id -u):$(id -g)" \
       printf 'storeFile=release.jks\nalias=homelab\npassword=%s\n' \"\$PASS\" > keystore/keystore.properties
       echo 'Neuer Signierschluessel in keystore/ erzeugt - sichern!'
     fi
-    # sync, not copy: a fresh clone also needs the generated capacitor-cordova-android-plugins folder
+    # sync, not copy: it also writes the Gradle files generated for the installed Capacitor version
     npx cap sync android
     cd android && ./gradlew --no-daemon -q assembleRelease -PappVersionName=$VERSION -PappVersionCode=$CODE
   "
