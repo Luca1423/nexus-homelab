@@ -9,8 +9,9 @@ updates:
       kleinere-updates:
         update-types: [minor, patch]
 
+  # the base images are pinned by digest; Dependabot moves the digest when the tag gets a new build
   - package-ecosystem: docker
-    directory: /
+    directories: ["/", "/app"]
     schedule:
       interval: weekly
 

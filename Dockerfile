@@ -1,5 +1,5 @@
 # ---- Frontend bauen ----
-FROM node:22-bookworm-slim AS web
+FROM node:22-bookworm-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e AS web
 WORKDIR /app/web
 COPY web/package.json web/package-lock.json ./
 RUN npm ci --no-audit --no-fund
@@ -7,7 +7,7 @@ COPY web/ ./
 RUN npm run build
 
 # ---- Server-Abhängigkeiten ----
-FROM node:22-bookworm-slim AS server-deps
+FROM node:22-bookworm-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e AS server-deps
 WORKDIR /app/server
 COPY server/package.json server/package-lock.json ./
 # better-sqlite3 nutzt normalerweise ein vorkompiliertes Modul; nur falls das fehlt, wird kompiliert
@@ -15,7 +15,7 @@ RUN npm ci --omit=dev --no-audit --no-fund \
  || (apt-get update && apt-get install -y --no-install-recommends python3 make g++ && npm ci --omit=dev --no-audit --no-fund)
 
 # ---- Laufzeit ----
-FROM node:22-bookworm-slim
+FROM node:22-bookworm-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e
 RUN apt-get update \
  && apt-get install -y --no-install-recommends iputils-ping traceroute tzdata ca-certificates poppler-utils tesseract-ocr tesseract-ocr-deu \
  && rm -rf /var/lib/apt/lists/*
