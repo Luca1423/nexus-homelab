@@ -9,7 +9,7 @@ import { isConfigured, overview } from './proxmox.js';
 import { startNetMonitor } from './netmon.js';
 import { startHealthMonitor } from './pvehealth.js';
 import { netHousekeeping } from './nethistory.js';
-import { HttpError } from './util.js';
+import { HttpError, logLine } from './util.js';
 import { inMaintenance } from './maintenance.js';
 import { nodeInMaintenance, serviceNodeWindow } from './pvemaint.js';
 import { moduleJob } from './modules.js';
@@ -24,7 +24,7 @@ export function alertSettings() {
 // `ref` names the entry the alert is about, e.g. "netdevice:3", so its page can list it
 export function alert(level, source, message, ref = null) {
   db.prepare('INSERT INTO shared.alerts (ts, level, source, message, ref) VALUES (?, ?, ?, ?, ?)').run(Date.now(), level, source, message, ref);
-  console.log(`[alert:${level}] ${source}: ${message}`);
+  console.log(logLine(`[alert:${level}] ${source}: ${message}`));
   const prefix = level === 'ok' ? 'OK' : level === 'warning' ? 'Warnung' : 'Fehler';
   // alerts about the homelab go to every admin, through the channels each of them has switched on
   for (const admin of allUsers().filter((u) => u.admin)) {

@@ -1,7 +1,7 @@
 import express from 'express';
 import { db, personalSchema } from '../db.js';
 import { HttpError, ah, isDate, ownKey } from '../util.js';
-import { stripTags } from '../html.js';
+import { decodeEntities, stripTags } from '../html.js';
 import { bookExpense } from './finance.js';
 
 // Diary: one entry per day (date = YYYY-MM-DD). An entry can carry an optional work section
@@ -105,8 +105,8 @@ const dateOf = (v) => {
   return v;
 };
 
-const plain = (html) => stripTags(String(html || '').replace(/<(?=(?:br|\/p|\/li|\/h\d|\/blockquote)\b)/gi, ' <'))
-  .replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/\s+/g, ' ').trim();
+const plain = (html) => decodeEntities(stripTags(String(html || '').replace(/<(?=(?:br|\/p|\/li|\/h\d|\/blockquote)\b)/gi, ' <')))
+  .replace(/\s+/g, ' ').trim();
 const words = (html) => { const t = plain(html); return t ? t.split(' ').length : 0; };
 // the editor leaves "<p></p>" behind when everything was deleted
 const emptyHtml = (html) => !plain(html) && !/<img\b/i.test(String(html || ''));

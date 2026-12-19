@@ -1,6 +1,6 @@
 import { Agent, request } from 'undici';
 import { db, getSetting, personalSchema, perUser, setSetting } from './db.js';
-import { HttpError } from './util.js';
+import { HttpError, trimSlashes } from './util.js';
 import * as media from './media.js';
 import { moduleJob } from './modules.js';
 
@@ -48,7 +48,7 @@ export function isConfigured(c = config()) {
   return Boolean(c.url && c.apiKey && c.userId);
 }
 
-const base = (u) => String(u || '').trim().replace(/\/+$/, '').replace(/\/web$/, '');
+const base = (u) => trimSlashes(String(u || '').trim()).replace(/\/web$/, '');
 
 async function call(path, { method = 'GET', query = {}, override, noUser } = {}) {
   const c = override || config();

@@ -1,5 +1,5 @@
 import { allUsers, currentUser, getSetting, runAs } from './db.js';
-import { HttpError } from './util.js';
+import { HttpError, trimSlashes } from './util.js';
 import { publicFetch } from './webfetch.js';
 
 export const NTFY_DEFAULTS = { server: 'https://ntfy.sh', topic: '', token: '' };
@@ -9,7 +9,7 @@ const TAGS = { error: ['rotating_light'], warning: ['warning'], ok: ['white_chec
 
 // Admins may use any server, also one at home. Everybody else takes a public one or the one an admin uses, otherwise
 // this would be a way to send requests to the devices in the network.
-const serverOf = (c) => String(c.server || '').replace(/\/+$/, '').toLowerCase();
+const serverOf = (c) => trimSlashes(c.server || '').toLowerCase();
 function trusted(c) {
   const me = currentUser();
   return !me || me.admin || allUsers().some((u) => u.admin && serverOf(runAs(u, () => getSetting('ntfy', NTFY_DEFAULTS))) === serverOf(c));
@@ -19,7 +19,7 @@ function trusted(c) {
 export async function sendNtfy(level, title, message, override, extra = {}) {
   const c = override || getSetting('ntfy', NTFY_DEFAULTS);
   if (!c.server || !c.topic) throw new HttpError(400, 'ntfy ist nicht eingerichtet (Server und Thema fehlen)');
-  const res = await (trusted(c) ? fetch : publicFetch)(c.server.replace(/\/+$/, '') + '/', {
+  const res = await (trusted(c) ? fetch : publicFetch)(trimSlashes(c.server) + '/', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...(c.token ? { Authorization: `Bearer ${c.token}` } : {}) },
     body: JSON.stringify({

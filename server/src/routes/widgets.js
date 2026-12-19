@@ -2,7 +2,7 @@ import dns from 'node:dns/promises';
 import express from 'express';
 import { Agent, request } from 'undici';
 import { db, getSetting, setSetting, ALERT_DEFAULTS } from '../db.js';
-import { HttpError, ah } from '../util.js';
+import { HttpError, ah, trimSlashes } from '../util.js';
 import { hourlyBuckets, pingHost, publicIp, recordPublicIp } from '../monitor.js';
 import { inMaintenance } from '../maintenance.js';
 import { serviceNodeWindow } from '../pvemaint.js';
@@ -185,7 +185,7 @@ export async function ha(path, override, { method = 'GET', body } = {}) {
     err.code = 'not_configured';
     throw err;
   }
-  const base = c.url.trim().replace(/\/+$/, '').replace(/\/api$/, '');
+  const base = trimSlashes(c.url.trim()).replace(/\/api$/, '');
   let r;
   try {
     r = await request(`${base}/api${path}`, {

@@ -18,16 +18,15 @@ const MAX_PER_USER = 10;
 const DUMMY_HASH = bcrypt.hashSync('homelab-portal-dummy', 12);
 
 // cookies are shared by every port of the host, so a broken one from another app must not break the portal
-function parseCookies(header = '') {
-  const out = {};
-  for (const part of String(header).split(';')) {
+// (only the one cookie is read: no object keyed by names a client chose)
+function cookieValue(header, name) {
+  for (const part of String(header ?? '').split(';')) {
     const i = part.indexOf('=');
-    if (i <= 0) continue;
-    let value = part.slice(i + 1).trim();
-    try { value = decodeURIComponent(value); } catch {}
-    out[part.slice(0, i).trim()] = value;
+    if (i <= 0 || part.slice(0, i).trim() !== name) continue;
+    const value = part.slice(i + 1).trim();
+    try { return decodeURIComponent(value); } catch { return value; }
   }
-  return out;
+  return undefined;
 }
 
 const touched = new Map();
@@ -37,7 +36,7 @@ function forgetOldTouches(now) {
 }
 
 export function sessionUser(req) {
-  const token = parseCookies(req.headers.cookie)[COOKIE];
+  const token = cookieValue(req.headers.cookie, COOKIE);
   if (!token) return null;
   const user = db.prepare(
     'SELECT u.id, u.username, u.is_admin, u.permissions, s.rowid AS session FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token = ? AND s.expires > ?'
@@ -305,7 +304,7 @@ authRouter.post('/login/2fa', ah(async (req, res) => {
 }));
 
 authRouter.post('/logout', (req, res) => {
-  const token = parseCookies(req.headers.cookie)[COOKIE];
+  const token = cookieValue(req.headers.cookie, COOKIE);
   if (token) db.prepare('DELETE FROM sessions WHERE token = ?').run(token);
   res.clearCookie(COOKIE, { path: '/' });
   res.json({ ok: true });

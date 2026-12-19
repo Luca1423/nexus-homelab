@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { currentUser, db, getSetting, personalSchema, perUser, setSetting } from './db.js';
-import { HttpError } from './util.js';
+import { HttpError, logLine } from './util.js';
 
 // Spotify Web API (development mode rules from February 2026: search max 10 per page, no batch
 // fetches, playlist "items" instead of "tracks", library writes through /me/library with URIs).
@@ -253,7 +253,7 @@ export async function call(method, path, { query, body, retry = true } = {}) {
     // honour the full Retry-After (the daily quota asks for minutes to hours); retrying earlier only extends it
     const wait = Math.min(24 * 3600, Number(res.headers.get('retry-after')) || 5);
     blocked.set(key, Date.now() + wait * 1000);
-    console.warn(`Spotify 429 auf ${key}, warte ${wait} s`);
+    console.warn(logLine(`Spotify 429 auf ${key}, warte ${wait} s`));
     throw rateLimited(wait * 1000);
   }
   const text = await res.text();
@@ -675,8 +675,13 @@ const LRCLIB = process.env.LRCLIB_URL || 'https://lrclib.net/api';
 const MISS_TTL = 7 * 86400000; // look again after a week when nothing was found
 
 // "Song - Remastered 2011", "Song (feat. X)" → "Song"
-const cleanTitle = (s) => String(s || '').replace(/\s+-\s+.*(remaster|version|edit|live|mono|stereo|mix).*$/i, '')
-  .replace(/\s*[([](feat\.|ft\.|with |remaster|live|bonus|deluxe)[^)\]]*[)\]]/gi, '').trim();
+// (by hand and capped: the expressions before took quadratic time on long runs of spaces or " - ")
+function cleanTitle(s) {
+  let t = String(s || '').slice(0, 300);
+  const dash = t.search(/\s-\s/);
+  if (dash >= 0 && /remaster|version|edit|live|mono|stereo|mix/i.test(t.slice(dash))) t = t.slice(0, dash);
+  return t.replace(/[([](?:feat\.|ft\.|with |remaster|live|bonus|deluxe)[^)\]]{0,300}[)\]]/gi, ' ').replace(/\s+/g, ' ').trim();
+}
 
 async function lrclib(path, query) {
   const res = await fetch(`${LRCLIB}${path}?${new URLSearchParams(query)}`, {

@@ -1,6 +1,6 @@
 import { Agent, request } from 'undici';
 import { getSetting } from './db.js';
-import { HttpError } from './util.js';
+import { HttpError, trimSlashes } from './util.js';
 
 export const IMMICH_DEFAULTS = { url: '', publicUrl: '', apiKey: '', verifyTls: false, slideSeconds: 8 };
 
@@ -22,7 +22,7 @@ async function immich(path, override, { raw = false, method = 'GET', body, heade
     err.code = 'not_configured';
     throw err;
   }
-  const base = c.url.trim().replace(/\/+$/, '').replace(/\/api$/, '');
+  const base = trimSlashes(c.url.trim()).replace(/\/api$/, '');
   let res;
   try {
     res = await request(`${base}/api${path}`, {
@@ -241,5 +241,5 @@ export function slideSeconds() {
 
 export function webUrl() {
   const c = config();
-  return (c.publicUrl || c.url || '').trim().replace(/\/+$/, '');
+  return trimSlashes((c.publicUrl || c.url || '').trim());
 }

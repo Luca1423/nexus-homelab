@@ -1,5 +1,6 @@
 import { Agent, WebSocket } from 'undici';
 import { getSetting } from './db.js';
+import { trimSlashes } from './util.js';
 
 // Live connection to the Home Assistant WebSocket API. It is only open while at least one
 // dashboard listens, and pushes state changes of the selected entities right away.
@@ -81,7 +82,7 @@ function connect() {
   disconnect();
   const c = config();
   if (!c.url || !c.token || !listeners.size) return;
-  const url = `${c.url.trim().replace(/\/+$/, '').replace(/\/api$/, '').replace(/^http/i, 'ws')}/api/websocket`;
+  const url = `${trimSlashes(c.url.trim()).replace(/\/api$/, '').replace(/^http/i, 'ws')}/api/websocket`;
   let socket;
   try {
     socket = new WebSocket(url, c.verifyTls ? undefined : { dispatcher: insecure });

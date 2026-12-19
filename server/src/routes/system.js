@@ -6,7 +6,7 @@ import express from 'express';
 import { spawn } from 'node:child_process';
 import { databaseFiles, db, DATA_DIR, getSetting, setSetting, ALERT_DEFAULTS } from '../db.js';
 import { adminOnly, isAdmin } from '../access.js';
-import { ah, HttpError } from '../util.js';
+import { ah, HttpError, trimSlashes } from '../util.js';
 import { VERSION } from '../updates.js';
 import { overview, rrd, guestConfig, guestAction, testConnection, guestInterfaces, nodeHardware, diskSmart, nodeNetwork, resolveNode, nodeName } from '../proxmox.js';
 import { backupReport, checkHealth, forgetDisk, healthSummary, ignoreBackup, withDiskHealth } from '../pvehealth.js';
@@ -402,7 +402,7 @@ systemRouter.post('/settings/smtp/test', ah(async (req, res) => {
 
 function mergeNtfy(body) {
   const old = getSetting('ntfy', NTFY_DEFAULTS);
-  const server = String(body.server || '').trim().replace(/\/+$/, '') || NTFY_DEFAULTS.server;
+  const server = trimSlashes(String(body.server || '').trim()) || NTFY_DEFAULTS.server;
   if (!/^https?:\/\//i.test(server)) throw new HttpError(400, 'Server muss mit http:// oder https:// beginnen');
   const topic = String(body.topic || '').trim();
   if (topic && !/^[\w-]{1,64}$/.test(topic)) throw new HttpError(400, 'Thema: nur Buchstaben, Ziffern, - und _ (max. 64 Zeichen)');
@@ -534,7 +534,7 @@ systemRouter.post('/settings/homeassistant/test', ah(async (req, res) => {
 
 function mergeUnifi(body) {
   const old = { ...UNIFI_DEFAULTS, ...getSetting('unifi', {}) };
-  const url = String(body.url ?? old.url).trim().replace(/\/+$/, '');
+  const url = trimSlashes(String(body.url ?? old.url).trim());
   if (url && !/^https?:\/\/[^\s/]+/i.test(url)) throw new HttpError(400, 'Die Adresse beginnt mit https:// oder http://');
   return {
     url,

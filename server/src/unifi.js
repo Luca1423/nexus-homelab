@@ -3,7 +3,7 @@ import { db, getSetting, setSetting } from './db.js';
 import { alert, alertSettings } from './monitor.js';
 import { moduleJob } from './modules.js';
 import { normalizeMac } from './netneigh.js';
-import { HttpError } from './util.js';
+import { HttpError, trimSlashes } from './util.js';
 
 // UniFi Network (UDM, UCG, Cloud Key or a self-hosted controller) with an API key: which device hangs on which
 // switch port or access point, for the network plan and "Neu im Netz". The classic controller API knows ports and
@@ -157,7 +157,7 @@ async function integration(c, base) {
 
 // UniFi OS (UDM, UCG, Cloud Key Gen2) puts the network app under /proxy/network, a self-hosted controller does not
 async function load(c) {
-  const root = c.url.trim().replace(/\/+$/, '').replace(/\/proxy\/network$/, '');
+  const root = trimSlashes(c.url.trim()).replace(/\/proxy\/network$/, '');
   let denied = null;
   for (const base of [`${root}/proxy/network`, root]) {
     for (const way of [classic, integration]) {

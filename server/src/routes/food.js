@@ -4,7 +4,7 @@ import { mayWrite } from '../access.js';
 import { HttpError, ah, isDate, isoDay, ownKey, text } from '../util.js';
 import { importImage } from './files.js';
 import { fetchPage } from '../webfetch.js';
-import { ldBlocks, lower, metaOf, stripTags, typeIs } from '../html.js';
+import { decodeEntities, ldBlocks, lower, metaOf, stripTags, typeIs } from '../html.js';
 import { bookExpense } from './finance.js';
 import { moduleOn } from '../modules.js';
 
@@ -295,7 +295,17 @@ function recipeValues(b) {
 // steps are stored as a list of strings, "## Für den Teig" starts a group (the import writes HowToSections that way).
 // A short line of its own ending in ":" ("Für den Teig:") or "# Teig" starts one too, like with the ingredients;
 // sentences ("Ca. 10 Min. backen:") are not headings.
-const STEP_HEAD = /^(?:#+\s*([^#\s].*?)\s*:?|([^.!?:]{1,60}):)$/;
+// two expressions and trimming by hand: one combined expression took quadratic time on a long line of spaces
+const HASH_HEAD = /^#+\s*([^#\s].*)$/;
+const COLON_HEAD = /^([^.!?:]{1,60}):$/;
+function stepHead(line) {
+  const hash = HASH_HEAD.exec(line);
+  if (hash) {
+    const t = hash[1].trimEnd();
+    return (t.endsWith(':') ? t.slice(0, -1) : t).trim();
+  }
+  return COLON_HEAD.exec(line)?.[1].trim() ?? null;
+}
 function stepValues(input) {
   const out = [];
   const paras = Array.isArray(input) ? input : String(input || '').split(/\n\s*\n|\r?\n/);
@@ -304,8 +314,8 @@ function stepValues(input) {
     const flush = () => { const s = cur.join('\n').trim(); if (s) out.push(s.slice(0, 4000)); cur = []; };
     for (const raw of String(para ?? '').split(/\r?\n/)) {
       const line = raw.trim();
-      const head = line.match(STEP_HEAD);
-      if (head) { flush(); out.push(`## ${(head[1] || head[2]).trim().slice(0, 60)}`); } else cur.push(line);
+      const head = stepHead(line);
+      if (head) { flush(); out.push(`## ${head.slice(0, 60)}`); } else cur.push(line);
     }
     flush();
   }
@@ -354,11 +364,7 @@ export function recipeFull(id) {
 
 // ---------- import from recipe websites (schema.org/Recipe in JSON-LD) ----------
 
-// a broken entity like "&#99999999;" would make String.fromCodePoint throw and the whole import fail
-const codePoint = (n) => (Number.isInteger(n) && n > 0 && n <= 0x10ffff ? String.fromCodePoint(n) : ' ');
-const decode = (s, max = 20000) => stripTags(String(s ?? '').slice(0, max), ' ').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#0?39;|&apos;/g, "'")
-  .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&#(\d+);/g, (m, n) => codePoint(Number(n))).replace(/&#x([0-9a-f]+);/gi, (m, n) => codePoint(parseInt(n, 16)))
-  .replace(/\s+/g, ' ').trim();
+const decode = (s, max = 20000) => decodeEntities(stripTags(String(s ?? '').slice(0, max), ' ')).replace(/\s+/g, ' ').trim();
 const minutes = (iso) => {
   const m = String(iso || '').slice(0, 60).match(/^P(?:(\d+)D)?T?(?:(\d+)H)?(?:(\d+)M)?/i);
   if (!m) return null;

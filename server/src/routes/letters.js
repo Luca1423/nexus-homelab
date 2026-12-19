@@ -1,5 +1,4 @@
 import { execFile } from 'node:child_process';
-import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -410,15 +409,15 @@ async function pdfFromUpload(req, title) {
   }
   if (file) {
     if (file.buffer.subarray(0, 5).toString('latin1') !== '%PDF-') throw new HttpError(400, 'Bitte ein PDF oder Fotos hochladen');
-    // random part: two uploads in the same millisecond must not share (and delete) one file
-    const tmp = path.join(os.tmpdir(), `nexus-letter-${process.pid}-${Date.now()}-${crypto.randomBytes(6).toString('hex')}.pdf`);
-    fs.writeFileSync(tmp, file.buffer);
+    // a folder of its own (random name, only readable by Nexus): two uploads at once never share a file
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nexus-letter-'));
+    const tmp = path.join(dir, 'upload.pdf');
     try {
-      return { buf: file.buffer, pages: await pageCount(tmp) };
-    } catch {
-      throw new HttpError(400, 'Das PDF lässt sich nicht lesen');
+      fs.writeFileSync(tmp, file.buffer);
+      const pages = await pageCount(tmp).catch(() => { throw new HttpError(400, 'Das PDF lässt sich nicht lesen'); });
+      return { buf: file.buffer, pages };
     } finally {
-      fs.rmSync(tmp, { force: true });
+      fs.rmSync(dir, { recursive: true, force: true });
     }
   }
   return null;

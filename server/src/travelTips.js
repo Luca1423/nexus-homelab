@@ -1,4 +1,5 @@
 import { HttpError } from './util.js';
+import { decodeEntities, stripTags } from './html.js';
 
 // Country tips for the packing list: entry documents and warnings from the Auswärtiges Amt (open data),
 // plug type, currency and driving side from a built-in table, and the weather from Open-Meteo
@@ -72,11 +73,8 @@ async function getJson(url, what) {
 
 // ---------- Auswärtiges Amt ----------
 
-const ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', shy: '' };
 function plain(html) {
-  return String(html || '')
-    .replace(/<br\s*\/?>/gi, '\n').replace(/<\/(p|li|ul|ol|h\d)>/gi, '\n').replace(/<[^>]+>/g, '')
-    .replace(/&(#\d+|#x[0-9a-f]+|\w+);/gi, (m, e) => (e[0] === '#' ? String.fromCodePoint(e[1] === 'x' ? parseInt(e.slice(2), 16) : Number(e.slice(1))) : ENTITIES[e.toLowerCase()] ?? m))
+  return decodeEntities(stripTags(String(html || '').replace(/<br\s*\/?>/gi, '\n').replace(/<\/(p|li|ul|ol|h\d)>/gi, '\n')))
     .replace(/[ \t]+/g, ' ').replace(/ *\n */g, '\n').replace(/\n{2,}/g, '\n').trim();
 }
 

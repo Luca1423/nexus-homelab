@@ -1,7 +1,7 @@
 import express from 'express';
 import { allUsers, db, runAs } from '../db.js';
 import { HttpError, ownKey, toDb } from '../util.js';
-import { dropElements, stripTags } from '../html.js';
+import { decodeEntities, dropElements, stripTags } from '../html.js';
 import { checkService, hourlyBuckets } from '../monitor.js';
 import { maintenanceInfo, normalizeWindows, inMaintenance } from '../maintenance.js';
 import { serviceNodeWindow } from '../pvemaint.js';
@@ -293,9 +293,7 @@ crud('/services', 'services', SERVICE_FIELDS, {
 
 // plain text of a doc for previews and word counts
 function docText(html) {
-  return stripTags(dropElements(dropElements(html, 'style'), 'script'), ' ')
-    .replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'")
-    .replace(/\s+/g, ' ').trim();
+  return decodeEntities(stripTags(dropElements(dropElements(html, 'style'), 'script'), ' ')).replace(/\s+/g, ' ').trim();
 }
 
 dataRouter.get('/docs', (req, res) => {

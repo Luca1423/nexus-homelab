@@ -5,7 +5,7 @@ import multer from 'multer';
 import { addColumn, db, filesRoot, getSetting, keepUser, personalAlert, personalSchema, setSetting, userDir, ALERT_DEFAULTS } from '../db.js';
 import { can } from '../access.js';
 import { HttpError, ah, isDate, isoDay, ownKey, text, optDate } from '../util.js';
-import { stripTags } from '../html.js';
+import { decodeEntities, stripTags } from '../html.js';
 import { sendNtfy } from '../ntfy.js';
 import { sendMail } from '../mailer.js';
 import * as immich from '../immich.js';
@@ -634,7 +634,7 @@ const kmBetween = (a, b) => {
   return 6371 * 2 * Math.asin(Math.sqrt(h));
 };
 const excerpt = (html, n = 240) => {
-  const t = stripTags(String(html || '').replace(/<br\s*\/?>|<\/p>|<\/li>|<\/h\d>/gi, ' ')).replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/\s+/g, ' ').trim();
+  const t = decodeEntities(stripTags(String(html || '').replace(/<br\s*\/?>|<\/p>|<\/li>|<\/h\d>/gi, ' '))).replace(/\s+/g, ' ').trim();
   return t.length > n ? `${t.slice(0, t.lastIndexOf(' ', n) > n * 0.6 ? t.lastIndexOf(' ', n) : n)} …` : t;
 };
 

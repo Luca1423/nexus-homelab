@@ -1,6 +1,6 @@
 import { Agent, request } from 'undici';
 import { getSetting } from './db.js';
-import { HttpError } from './util.js';
+import { HttpError, trimSlashes } from './util.js';
 
 // AirTrail (self-hosted flight log), public API v1 with a personal API key.
 // The portal talks to it server-side only; the browser just gets links to the AirTrail web UI.
@@ -26,10 +26,10 @@ export function isConfigured(c = config()) {
 
 export function webUrl() {
   const c = config();
-  return (c.publicUrl || c.url || '').trim().replace(/\/+$/, '');
+  return trimSlashes((c.publicUrl || c.url || '').trim());
 }
 
-const base = (c) => c.url.trim().replace(/\/+$/, '').replace(/\/api(\/v1)?$/, '');
+const base = (c) => trimSlashes(c.url.trim()).replace(/\/api(\/v1)?$/, '');
 
 async function call(path, { method = 'GET', body, override } = {}) {
   const c = override || config();

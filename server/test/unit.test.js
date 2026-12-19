@@ -12,8 +12,8 @@ after(() => fs.rmSync(process.env.DATA_DIR, { recursive: true, force: true }));
 
 const { isPrivateIp, publicFetch, fetchPage } = await import('../src/webfetch.js');
 const { newer, parseChangelog, pending, releasedVersions, VERSION } = await import('../src/updates.js');
-const { ownKey, isDate, optDate, text, isoDay } = await import('../src/util.js');
-const { stripTags, attrs, metaOf, lower } = await import('../src/html.js');
+const { ownKey, isDate, optDate, text, isoDay, trimSlashes, logLine } = await import('../src/util.js');
+const { stripTags, attrs, metaOf, lower, decodeEntities } = await import('../src/html.js');
 
 describe('addresses at home are recognised (webfetch.js)', () => {
   const home = [
@@ -116,6 +116,7 @@ describe('input helpers (util.js)', () => {
   test('dates', () => {
     assert.equal(isDate('2026-12-19'), true);
     for (const v of ['2026-13-01', '2026-1-1', '19.12.2026', '', null, '2026-12-19T00:00']) assert.equal(isDate(v), false, String(v));
+    assert.equal(isDate(['2026-12-19']), false, '?from=…&from=… arrives as an array');
     assert.equal(optDate('', 'Datum'), null);
     assert.throws(() => optDate('morgen', 'Datum'), /Datum ist ungültig/);
     assert.equal(isoDay(new Date(2026, 0, 5, 23, 30)), '2026-01-05');
@@ -126,6 +127,17 @@ describe('input helpers (util.js)', () => {
     assert.equal(text(undefined), null);
     assert.equal(text('x'.repeat(500), 10).length, 10);
   });
+  test('trailing slashes go, in linear time', () => {
+    assert.equal(trimSlashes('https://pve:8006///'), 'https://pve:8006');
+    assert.equal(trimSlashes('/'), '');
+    assert.equal(trimSlashes(undefined), '');
+    const t = Date.now();
+    assert.equal(trimSlashes(`${'/'.repeat(1000000)}x`).length, 1000001);
+    assert.ok(Date.now() - t < 500, `took ${Date.now() - t} ms`);
+  });
+  test('a log entry stays one line', () => {
+    assert.equal(logLine('Anmeldung für "a\r\n[alert:ok] gefälscht"'), 'Anmeldung für "a [alert:ok] gefälscht"');
+  });
 });
 
 describe('reading web pages (html.js)', () => {
@@ -134,6 +146,11 @@ describe('reading web pages (html.js)', () => {
     assert.deepEqual(attrs('<meta property="og:title" content=\'Kuchen &amp; mehr\'>').content, 'Kuchen &amp; mehr');
     const page = '<head><meta property="og:title" content="Apfelkuchen"></head>';
     assert.equal(metaOf(page, lower(page))['og:title'], 'Apfelkuchen');
+  });
+  test('entities are decoded once', () => {
+    assert.equal(decodeEntities('Kuchen &amp; mehr &lt;b&gt; &quot;x&quot; &#39;y&#x27; &nbsp;'), 'Kuchen & mehr <b> "x" \'y\'  ');
+    assert.equal(decodeEntities('&amp;lt;script&amp;gt;'), '&lt;script&gt;');
+    assert.equal(decodeEntities('&#99999999; &#0; &valueOf; &unknown;'), '    &valueOf; &unknown;');
   });
   // a prepared page used to block the whole portal for minutes (quadratic regular expressions)
   test('hostile pages are read in linear time', () => {

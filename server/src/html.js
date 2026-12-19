@@ -19,6 +19,16 @@ export function stripTags(html, by = '') {
   }
 }
 
+const NAMED = new Map([['amp', '&'], ['lt', '<'], ['gt', '>'], ['quot', '"'], ['apos', "'"], ['nbsp', ' '], ['shy', '']]);
+// a broken entity like "&#99999999;" would make String.fromCodePoint throw
+const codePoint = (n) => (Number.isInteger(n) && n > 0 && n <= 0x10ffff ? String.fromCodePoint(n) : ' ');
+
+/** &amp; &lt; &#39; &#x27; … decoded in one pass, so "&amp;lt;" becomes "&lt;" and not "<" */
+export const decodeEntities = (s) => String(s ?? '').replace(/&(#\d{1,8}|#x[0-9a-f]{1,8}|[a-z]{2,8});/gi, (m, e) => {
+  if (e[0] === '#') return codePoint(e[1] === 'x' || e[1] === 'X' ? parseInt(e.slice(2), 16) : Number(e.slice(1)));
+  return NAMED.get(e.toLowerCase()) ?? m;
+});
+
 /** without <name>…</name> and what is in between */
 export function dropElements(html, name) {
   const s = String(html ?? '');

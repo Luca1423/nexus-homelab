@@ -16,7 +16,17 @@ export function toDb(value) {
 
 // shared input helpers for the route modules
 export const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
-export const isDate = (v) => DATE_RE.test(String(v || '')) && !Number.isNaN(Date.parse(v));
+// only a string: ?from=a&from=b arrives as an array, and String(['2026-01-01']) would pass the check
+export const isDate = (v) => typeof v === 'string' && DATE_RE.test(v) && !Number.isNaN(Date.parse(v));
+// "https://host///" → "https://host"; a loop, because /\/+$/ takes quadratic time on a long run of slashes
+export const trimSlashes = (v) => {
+  const s = String(v ?? '');
+  let end = s.length;
+  while (end > 0 && s[end - 1] === '/') end--;
+  return s.slice(0, end);
+};
+// one line in the container log: a value with line breaks could fake further entries
+export const logLine = (v) => String(v).replace(/[\r\n]+/g, ' ');
 // a request value as a key of a fixed lookup table: only the table's own keys count, so "constructor" or
 // "__proto__" don't reach Object.prototype
 export const ownKey = (table, key) => typeof key === 'string' && Object.hasOwn(table, key);

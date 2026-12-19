@@ -1,7 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { db, getSetting, personalAlert, personalSchema, perUser, DATA_DIR, ALERT_DEFAULTS } from './db.js';
-import { HttpError, isoDay } from './util.js';
+import { HttpError, isoDay, trimSlashes } from './util.js';
+import { decodeEntities, stripTags } from './html.js';
 import { sendMail } from './mailer.js';
 import { sendNtfy } from './ntfy.js';
 import { moduleJob } from './modules.js';
@@ -367,7 +368,7 @@ async function steamApi(p, params, override) {
 
 // SteamID64, profile link (…/profiles/7656… or …/id/name) or the custom name
 async function resolveSteamId(input, override) {
-  const v = String(input || '').trim().replace(/\/+$/, '');
+  const v = trimSlashes(String(input || '').trim());
   if (!v) throw new HttpError(400, 'Bitte deine Steam-ID oder den Link zu deinem Profil eintragen');
   const id64 = /(?:^|\/profiles\/)(7656\d{13})$/.exec(v);
   if (id64) return id64[1];
@@ -400,7 +401,7 @@ export async function testSteam(override) {
 }
 
 // German description from the Steam store (no key needed)
-const decode = (s) => String(s || '').replace(/<[^>]+>/g, '').replace(/&quot;/g, '"').replace(/&amp;/g, '&').replace(/&#39;|&apos;/g, '\'').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&nbsp;/g, ' ').trim();
+const decode = (s) => decodeEntities(stripTags(s)).trim();
 async function steamStore(appid) {
   const res = await fetch(`${STEAM_STORE}/api/appdetails?appids=${appid}&l=german&cc=de`, { signal: AbortSignal.timeout(8000) });
   if (!res.ok) throw new Error(`Steam-Store ${res.status}`);

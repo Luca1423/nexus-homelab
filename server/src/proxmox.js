@@ -1,6 +1,6 @@
 import { Agent, request } from 'undici';
 import { getSetting } from './db.js';
-import { HttpError } from './util.js';
+import { HttpError, trimSlashes } from './util.js';
 import { nodeMaintenance, rememberHosts } from './pvemaint.js';
 
 const agents = {
@@ -24,7 +24,7 @@ export async function pve(method, path, params, override) {
     err.code = 'not_configured';
     throw err;
   }
-  const base = c.url.trim().replace(/\/+$/, '').replace(/\/api2\/json$/, '');
+  const base = trimSlashes(c.url.trim()).replace(/\/api2\/json$/, '');
   let url = `${base}/api2/json${path}`;
   const opts = {
     method,
@@ -316,7 +316,7 @@ export async function consoleTicket(type, vmid) {
 // upstream WebSocket address and headers for a console session
 export function consoleUpstream({ node, port, ticket }, type, vmid) {
   const c = config();
-  const base = c.url.trim().replace(/\/+$/, '').replace(/\/api2\/json$/, '').replace(/^http/i, 'ws');
+  const base = trimSlashes(c.url.trim()).replace(/\/api2\/json$/, '').replace(/^http/i, 'ws');
   return {
     url: `${base}/api2/json/nodes/${node}/${type}/${vmid}/vncwebsocket?port=${port}&vncticket=${encodeURIComponent(ticket)}`,
     headers: { Authorization: `PVEAPIToken=${c.tokenId.trim()}=${c.secret.trim()}` },
