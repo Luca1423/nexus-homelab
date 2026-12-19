@@ -64,7 +64,8 @@ jobs:
           cache-dependency-path: server/package-lock.json
       - name: Abhängigkeiten
         working-directory: server
-        run: npm ci --no-audit --no-fund
+        # like the Dockerfile: the prebuilt better-sqlite3 module, npm ci would compile it (it ignores "gypfile": false)
+        run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Tests
         working-directory: server
         run: npm test
