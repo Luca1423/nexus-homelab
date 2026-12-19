@@ -14,6 +14,8 @@ function precompress() {
       outDir = path.resolve(config.root, config.build.outDir);
     },
     closeBundle() {
+      // after a failed build there is nothing to compress; throwing here would hide the real error
+      if (!fs.existsSync(outDir)) return;
       const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
         const full = path.join(dir, e.name);
         return e.isDirectory() ? walk(full) : [full];
@@ -29,12 +31,17 @@ function precompress() {
   };
 }
 
+// noVNC (Proxmox console) uses top-level await since 1.7, which needs ES2022: browsers from 2021 on
+const TARGET = ['es2022', 'chrome89', 'edge89', 'firefox89', 'safari15'];
+
 export default defineConfig({
   plugins: [react(), precompress()],
+  optimizeDeps: { esbuildOptions: { target: TARGET } },
   server: {
     proxy: { '/api': { target: 'http://localhost:3000', ws: true } },
   },
   build: {
+    target: TARGET,
     rollupOptions: {
       output: {
         // one chunk for all icons instead of dozens of tiny ones shared between pages

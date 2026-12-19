@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import RFB from '@novnc/novnc/lib/rfb';
+// since noVNC 1.7 the package is an ES module and only exports its entry point (core/rfb.js)
+import RFB from '@novnc/novnc';
 import { Expand, Keyboard, Plug, PlugZap, Power } from 'lucide-react';
 import { api } from '../api.js';
 
