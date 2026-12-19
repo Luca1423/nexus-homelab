@@ -507,7 +507,8 @@ function ModuleSettings() {
 
 /* ---------- updates ---------- */
 
-const UPDATE_COMMANDS = 'git pull\ndocker compose up -d --build';
+// for the finished image from GitHub; whoever builds Nexus themselves uses the commands in the README
+const UPDATE_COMMANDS = 'git pull\ndocker compose pull\ndocker compose up -d';
 
 function UpdateSettings({ info, onInfo }) {
   const [busy, setBusy] = useState(false);
@@ -527,7 +528,7 @@ function UpdateSettings({ info, onInfo }) {
           <SetRow title="Zuletzt geprüft" description={checked || 'Noch nie'}>
             <button type="button" className="btn sm" disabled={busy} onClick={() => run(() => api.post('/api/updates/check'))}>{busy ? 'Prüfe…' : 'Jetzt prüfen'}</button>
           </SetRow>
-          <ToggleRow title="Täglich nach Updates suchen" description="Liest einmal am Tag die Änderungsliste von GitHub. Über dein Nexus wird dabei nichts übertragen, GitHub sieht nur deine öffentliche IP-Adresse."
+          <ToggleRow title="Täglich nach Updates suchen" description="Liest einmal am Tag die Änderungsliste und die veröffentlichten Versionen von GitHub. Über dein Nexus wird dabei nichts übertragen, GitHub sieht nur deine öffentliche IP-Adresse."
             value={info.enabled} disabled={busy} onChange={(v) => run(() => api.put('/api/updates', { enabled: v }))} />
         </div>
         {error && <Result value={{ ok: false, text: error }} />}

@@ -9,10 +9,15 @@ x-logging: &logging
 
 services:
   homelab:
-    build: .
-    image: nexus-portal:latest
+    # the finished image from GitHub (amd64 and arm64). NEXUS_VERSION in .env stays on one version (README, "Version festlegen").
+    # To build Nexus from this folder instead, e.g. after changing the code: docker-compose.build.yml
+    image: ghcr.io/majesto1423/nexus-homelab:${NEXUS_VERSION:-latest}
     restart: unless-stopped
     user: "${PUID:-1000}:${PGID:-1000}"
+    # a small init process passes SIGTERM on and cleans up finished helper programs (ping, tesseract …)
+    init: true
+    # Nexus needs up to 10 s to finish running requests and close its databases (index.js)
+    stop_grace_period: 15s
     # no port of its own: everything comes in through Caddy
     volumes:
       - ./data:/data

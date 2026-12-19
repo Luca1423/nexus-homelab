@@ -32,7 +32,12 @@ if [ ! -f .env ]; then
   sed -e "s/^PUID=.*/PUID=$(id -u "$OWNER")/" -e "s/^PGID=.*/PGID=$(id -g "$OWNER")/" .env.example > .env
   chown "$OWNER": .env
 fi
-echo "==> Baue und starte Nexus (dauert beim ersten Mal einige Minuten) …"
+echo "==> Lade Nexus …"
+if ! grep -q '^COMPOSE_FILE=.*docker-compose.build.yml' .env && ! docker compose pull homelab; then
+  # no image for this processor (e.g. 32-bit ARM) or the registry is not reachable: build it here instead
+  echo "==> Kein fertiges Image für diesen Rechner, Nexus wird hier gebaut (dauert einige Minuten) …"
+  echo "COMPOSE_FILE=docker-compose.yml:docker-compose.build.yml" >> .env
+fi
 docker compose up -d --build
 
 IP="$(hostname -I | awk '{print $1}')"

@@ -11,7 +11,7 @@ process.env.DATA_DIR = tempDir();
 after(() => fs.rmSync(process.env.DATA_DIR, { recursive: true, force: true }));
 
 const { isPrivateIp, publicFetch, fetchPage } = await import('../src/webfetch.js');
-const { newer, parseChangelog, VERSION } = await import('../src/updates.js');
+const { newer, parseChangelog, pending, releasedVersions, VERSION } = await import('../src/updates.js');
 const { ownKey, isDate, optDate, text, isoDay } = await import('../src/util.js');
 const { stripTags, attrs, metaOf, lower } = await import('../src/html.js');
 
@@ -70,6 +70,29 @@ describe('update notice (updates.js)', () => {
       { version: '1.2.0', date: '24.12.2026', changes: ['Erstens geht weiter', 'Zweitens'] },
       { version: '1.1.0', date: '', changes: ['Alt'] },
     ]);
+  });
+  test('only released versions are announced', () => {
+    const entries = [
+      { version: '1.8.0', changes: ['a'], released: false },
+      { version: '1.7.1', changes: ['b'], released: true },
+      { version: '1.7.0', changes: ['c'] },
+      { version: '1.6.0', changes: ['d'], released: true },
+    ];
+    assert.deepEqual(pending(entries, '1.6.0').map((e) => e.version), ['1.7.1', '1.7.0']);
+    assert.deepEqual(pending(entries, '1.7.1'), []);
+    assert.deepEqual(pending(null, '1.0.0'), []);
+  });
+  test('the list of releases from GitHub', () => {
+    const json = JSON.stringify([
+      { tag_name: 'v1.7.0', draft: false, prerelease: false },
+      { tag_name: 'v1.8.0', draft: true, prerelease: false },
+      { tag_name: 'v1.9.0-beta', draft: false, prerelease: true },
+      { tag_name: 42 },
+      null,
+    ]);
+    assert.deepEqual([...releasedVersions(json)], ['1.7.0']);
+    assert.equal(releasedVersions('{"message":"API rate limit exceeded"}'), null);
+    assert.equal(releasedVersions('<html>'), null);
   });
   // The installed portals read CHANGELOG.md from GitHub; a release whose number is not on top announces nothing
   const changelog = path.join(SERVER_DIR, '..', 'CHANGELOG.md');

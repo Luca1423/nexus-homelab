@@ -96,6 +96,10 @@ export function whileAllowed(userId, close) {
   live.get(userId).add(close);
   return () => live.get(userId)?.delete(close);
 }
+/** on shutdown: end every open console and live connection */
+export function closeAllLive() {
+  for (const userId of [...live.keys()]) accountChanged(userId);
+}
 export function accountChanged(userId) {
   const list = [...(live.get(userId) || [])];
   live.delete(userId);

@@ -1,0 +1,157 @@
+name: Release
+
+# Pushing a tag vX.Y.Z publishes that version:
+# 1. tag, server/package.json and the top of CHANGELOG.md must name the same version, the tests must pass
+# 2. the image is built on amd64 and on arm64 (each natively), started and checked, then uploaded as X.Y.Z-<arch>
+# 3. both together become ghcr.io/<owner>/<repo>:X.Y.Z, :X.Y and :latest, then the GitHub release is created.
+#    Installed portals announce a version only once its release exists (server/src/updates.js).
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Version prüfen
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      minor: ${{ steps.v.outputs.minor }}
+      image: ${{ steps.v.outputs.image }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: v
+        name: Tag, package.json und CHANGELOG.md vergleichen
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Tag $GITHUB_REF_NAME ist keine Version wie v1.2.3" >&2
+            exit 1
+          fi
+          pkg="$(jq -r .version server/package.json)"
+          top="$(sed -n 's/^## \([0-9][0-9.]*\) .*/\1/p' CHANGELOG.md | head -1)"
+          echo "Tag $version · package.json $pkg · CHANGELOG.md $top"
+          test "$version" = "$pkg"
+          test "$version" = "$top"
+          {
+            echo "version=$version"
+            echo "minor=${version%.*}"
+            echo "image=ghcr.io/${GITHUB_REPOSITORY,,}"
+          } >> "$GITHUB_OUTPUT"
+
+  test:
+    name: Server-Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: server/package-lock.json
+      - name: Abhängigkeiten
+        working-directory: server
+        run: npm ci --no-audit --no-fund
+      - name: Tests
+        working-directory: server
+        run: npm test
+
+  build:
+    name: Image (${{ matrix.arch }})
+    needs: [check, test]
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ${{ needs.check.outputs.image }}
+      VERSION: ${{ needs.check.outputs.version }}
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Image bauen
+        run: |
+          docker build --pull \
+            --label "org.opencontainers.image.title=Nexus" \
+            --label "org.opencontainers.image.description=Dokumentation, Monitoring und Verwaltung für Homelab und mehr" \
+            --label "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \
+            --label "org.opencontainers.image.version=${VERSION}" \
+            --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
+            --label "org.opencontainers.image.licenses=AGPL-3.0-only" \
+            -t "${IMAGE}:${VERSION}-${ARCH}" .
+      - name: Starten und prüfen
+        run: bash .github/smoke-test.sh "${IMAGE}:${VERSION}-${ARCH}"
+      - name: Hochladen
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "${IMAGE}:${VERSION}-${ARCH}"
+
+  publish:
+    name: Veröffentlichen
+    needs: [check, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      packages: write
+    env:
+      IMAGE: ${{ needs.check.outputs.image }}
+      VERSION: ${{ needs.check.outputs.version }}
+      MINOR: ${{ needs.check.outputs.minor }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Ein Image für beide Architekturen
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker buildx imagetools create \
+            -t "${IMAGE}:${VERSION}" -t "${IMAGE}:${MINOR}" -t "${IMAGE}:latest" \
+            "${IMAGE}:${VERSION}-amd64" "${IMAGE}:${VERSION}-arm64"
+          docker buildx imagetools inspect "${IMAGE}:${VERSION}"
+      - name: GitHub-Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          awk -v v="$VERSION" '/^## /{ if (found) exit; if ($2 == v) { found = 1; next } } found' CHANGELOG.md > notes.md
+          {
+            echo
+            echo "**Image:** \`${IMAGE}:${VERSION}\` (amd64 und arm64)"
+            echo
+            echo "**Aktualisieren** im Ordner von Nexus:"
+            echo
+            echo '```bash'
+            echo 'git pull'
+            echo 'docker compose pull'
+            echo 'docker compose up -d'
+            echo '```'
+          } >> notes.md
+          cat notes.md
+          gh release create "v${VERSION}" --repo "$GITHUB_REPOSITORY" --title "Nexus ${VERSION}" --notes-file notes.md --verify-tag

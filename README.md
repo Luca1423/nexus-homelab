@@ -33,7 +33,7 @@ Alle Bilder zeigen erfundene Beispieldaten. Kartendaten: © [OpenStreetMap-Mitwi
 
 ## Installation
 
-Voraussetzung ist ein Linux-Server oder eine VM. Auf Debian und Ubuntu installiert das Skript Docker gleich mit:
+Voraussetzung ist ein Linux-Server oder eine VM mit 64 Bit (x86-64 oder ARM64, also auch ein Raspberry Pi 4 oder 5 mit 64-Bit-System). Auf Debian und Ubuntu installiert das Skript Docker gleich mit:
 
 ```bash
 git clone https://github.com/Majesto1423/nexus-homelab.git
@@ -46,8 +46,10 @@ Wenn Docker schon läuft, geht es im geklonten Ordner auch von Hand:
 ```bash
 cp .env.example .env        # Port, Zeitzone, Benutzer anpassen
 mkdir -p data/caddy         # vorher anlegen, sonst gehört der Ordner root
-docker compose up -d --build
+docker compose up -d
 ```
+
+Nexus kommt dabei als fertiges Image von GitHub (`ghcr.io/majesto1423/nexus-homelab`), gebaut aus dem Code in diesem Repository. Wer es lieber selbst baut, liest [Selbst bauen](#selbst-bauen).
 
 Danach im Browser `http://<IP-des-Servers>` öffnen und **gleich** das Admin-Konto anlegen: Bis dahin kann das jeder im Netz tun. Danach fragt Nexus, welche [Module](#module) du nutzen möchtest. Adressen und Schlüssel deiner Dienste trägst du unter *Einstellungen* ein. Alles ist optional.
 
@@ -69,16 +71,23 @@ Später schaltest du Module unter *Einstellungen → Module* ein oder aus, ohne 
 | Neu starten | `docker compose restart` |
 | Stoppen | `docker compose down` |
 
+Beim Stoppen lässt Nexus laufende Anfragen noch bis zu 10 Sekunden zu Ende laufen und schließt seine Datenbanken sauber.
+
+Für Überwachungswerkzeuge wie Uptime Kuma gibt es `http://<IP-des-Servers>/api/health`. Die Adresse braucht keine Anmeldung. Sie antwortet mit 200, wenn die Datenbank beschreibbar ist und genug Platz frei ist, sonst mit 503.
+
 ## Aktualisieren
 
 Im geklonten Ordner auf dem Server:
 
 ```bash
 git pull
-docker compose up -d --build
+docker compose pull
+docker compose up -d
 ```
 
-Der zweite Befehl baut Nexus neu und startet es. Das dauert ein paar Minuten, die meiste Zeit davon läuft die alte Version weiter. Deine Daten in `data/` und deine Einstellungen in `.env` bleiben erhalten.
+`git pull` holt die Compose-Datei und das Caddyfile, `docker compose pull` die neue Version von Nexus, der dritte Befehl startet sie. Nexus ist dabei nur ein paar Sekunden weg. Deine Daten in `data/` und deine Einstellungen in `.env` bleiben erhalten.
+
+> **Bis Version 1.6 wurde Nexus auf deinem Server gebaut**, ab 1.7.0 kommt es fertig von GitHub. Der Wechsel passiert beim ersten Update von selbst, danach räumt `docker image prune` das alte Image weg. Hast du den Code von Nexus selbst geändert, steig vorher auf [Selbst bauen](#selbst-bauen) um, sonst läuft danach das offizielle Image ohne deine Änderungen.
 
 **Vorher sichern:** Halte Nexus mit `docker compose stop` an und kopiere den Ordner `data/`.
 
@@ -87,8 +96,17 @@ Wenn etwas klemmt:
 - *permission denied* bei Docker: einmal ab- und wieder anmelden oder `sudo` voranstellen.
 - *Your local changes would be overwritten*: Du hast Dateien von Nexus geändert. Mit `git stash` legst du deine Änderungen beiseite, mit `git stash pop` holst du sie nach dem Update zurück.
 - Alte Images belegen Platz: `docker image prune` räumt sie auf.
+- *manifest unknown* oder *no matching manifest*: Die Version gibt es (noch) nicht als Image, oder dein Rechner ist kein 64-Bit-System. Prüfe `NEXUS_VERSION` in `.env` oder baue selbst.
 
-**Neue Versionen** zeigt Nexus unter *Einstellungen → Updates* an, zusammen mit den Neuerungen. Dafür liest es einmal am Tag die [Änderungsliste](CHANGELOG.md) von GitHub. Über deine Installation wird dabei nichts übertragen, GitHub sieht nur deine öffentliche IP-Adresse. Wer das nicht möchte, schaltet *Täglich nach Updates suchen* dort aus.
+### Version festlegen
+
+Ohne Angabe nimmt Nexus immer die neueste Version. Mit `NEXUS_VERSION=1.7.0` in `.env` bleibt es auf dieser, bis du die Zahl änderst und `docker compose up -d` ausführst. So kommst du auch auf eine ältere Version zurück, aber nur, wenn die neuere die Datenbank nicht umgebaut hat. Steht in der [Änderungsliste](CHANGELOG.md) nichts davon, geht es. Sonst brauchst du dafür das Backup von vorher.
+
+### Selbst bauen
+
+Nach eigenen Änderungen am Code, oder wenn es für deinen Rechner kein Image gibt, baust du Nexus aus diesem Ordner. Trag dafür einmal `COMPOSE_FILE=docker-compose.yml:docker-compose.build.yml` in `.env` ein. Danach geht es mit `git pull` und `docker compose up -d --build`. Das dauert jedes Mal ein paar Minuten.
+
+**Neue Versionen** zeigt Nexus unter *Einstellungen → Updates* an, zusammen mit den Neuerungen. Dafür liest es einmal am Tag die [Änderungsliste](CHANGELOG.md) und die veröffentlichten Versionen von GitHub. Gemeldet wird eine Version erst, wenn ihr Image fertig ist. Über deine Installation wird dabei nichts übertragen, GitHub sieht nur deine öffentliche IP-Adresse. Wer das nicht möchte, schaltet *Täglich nach Updates suchen* dort aus.
 
 Die Android-App zeigt die Oberfläche vom Server und ist damit automatisch aktuell. Neu bauen musst du sie nur, wenn sich im Ordner `app/` etwas geändert hat.
 
@@ -97,6 +115,8 @@ Die Android-App zeigt die Oberfläche vom Server und ist damit automatisch aktue
 | Name | Standard | Wofür |
 |---|---|---|
 | `NEXUS_PORT` | `80` | Port, unter dem Nexus erreichbar ist |
+| `NEXUS_VERSION` | `latest` | feste Version, siehe [Version festlegen](#version-festlegen) |
+| `COMPOSE_FILE` | – | `docker-compose.yml:docker-compose.build.yml` zum [Selbst bauen](#selbst-bauen) |
 | `TZ` | `Europe/Berlin` | Zeitzone |
 | `PUID` / `PGID` | `1000` | Besitzer des Ordners `data/` |
 | `TRUSTED_PROXIES` | – | Adresse deines eigenen Reverse-Proxys |

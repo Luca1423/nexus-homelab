@@ -71,6 +71,7 @@ personalSchema(() => {
 });
 
 const idb = new Database(path.join(DATA_DIR, 'imdb.db'));
+export const closeImdb = () => idb.close();
 idb.pragma('journal_mode = WAL');
 idb.exec(`
 CREATE TABLE IF NOT EXISTS ratings (id INTEGER PRIMARY KEY, rating REAL, votes INTEGER) WITHOUT ROWID;

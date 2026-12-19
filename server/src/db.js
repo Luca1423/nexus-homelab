@@ -509,6 +509,16 @@ export function dropPersonal(id) {
 }
 export const PRIVATE_DIRS = ['files', 'letters', 'drawings', 'travel-covers'];
 
+/** on shutdown: write the WAL back into the database files and close them; the personal ones first, they attach homelab.db */
+export function closeDatabases() {
+  for (const [id, c] of open) {
+    try { c.pragma('wal_checkpoint(TRUNCATE)'); c.close(); } catch (e) { console.error(`Datenbank von Konto ${id}:`, e.message); }
+  }
+  open.clear();
+  base.pragma('wal_checkpoint(TRUNCATE)');
+  base.close();
+}
+
 /** paths of all databases for the backup */
 export const databaseFiles = () => [
   { name: 'homelab.db', backup: (to) => base.backup(to) },

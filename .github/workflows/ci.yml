@@ -47,26 +47,5 @@ jobs:
       # builds the web interface too, so a broken frontend build fails here
       - name: Image bauen
         run: docker build --pull -t nexus-portal:ci .
-      - name: Werkzeuge im Image
-        run: docker run --rm --entrypoint sh nexus-portal:ci -c 'node --version && tesseract --version | head -1 && pdftoppm -v 2>&1 | head -1 && ping -V && tar --version | head -1'
       - name: Starten und prüfen
-        run: |
-          mkdir -p "$RUNNER_TEMP/data"
-          docker run -d --name nexus-ci --user "$(id -u):$(id -g)" -p 127.0.0.1:3000:3000 -v "$RUNNER_TEMP/data:/data" nexus-portal:ci
-          for i in $(seq 1 30); do
-            curl -fsS http://127.0.0.1:3000/api/auth/status >/dev/null 2>&1 && break
-            sleep 1
-          done
-          echo "Status:"
-          curl -fsS http://127.0.0.1:3000/api/auth/status | tee /dev/stderr | grep -q '"setupRequired":true'
-          echo "Startseite mit Content-Security-Policy:"
-          curl -fsS -D - -o "$RUNNER_TEMP/index.html" http://127.0.0.1:3000/ | grep -i '^content-security-policy:'
-          asset="$(grep -o 'src="/assets/[^"]*\.js"' "$RUNNER_TEMP/index.html" | head -1 | cut -d'"' -f2)"
-          echo "Skript der Oberfläche: $asset"
-          test -n "$asset"
-          curl -fsS -o /dev/null "http://127.0.0.1:3000$asset"
-          echo "Unbekannte API-Adresse:"
-          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3000/api/gibt-es-nicht)" = 401
-      - name: Protokoll des Containers
-        if: always()
-        run: docker logs nexus-ci 2>&1 | tail -100 || true
+        run: bash .github/smoke-test.sh nexus-portal:ci

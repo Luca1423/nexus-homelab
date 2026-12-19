@@ -2,6 +2,17 @@
 
 Nexus liest diese Datei für den Hinweis „Update verfügbar“. Neue Versionen kommen nach oben, jede Änderung ist ein Punkt.
 
+## 1.7.0 – 19.12.2026
+
+- Nexus kommt jetzt als fertiges Image von GitHub (ghcr.io/majesto1423/nexus-homelab) für x86-64 und ARM64, auch für den Raspberry Pi 4 und 5 mit 64-Bit-System. Installieren und Aktualisieren dauern damit Sekunden statt Minuten.
+- Aktualisieren geht ab jetzt mit „git pull“, „docker compose pull“ und „docker compose up -d“. Beim ersten Update wechselt Nexus von selbst vom selbst gebauten zum fertigen Image, deine Daten bleiben erhalten.
+- Wichtig, wenn du den Code von Nexus selbst geändert hast: Stell vor dem Update auf „Selbst bauen“ um (README), sonst läuft danach das offizielle Image ohne deine Änderungen.
+- Mit NEXUS_VERSION in .env bleibt Nexus auf einer festen Version.
+- Nexus fährt sauber herunter: Laufende Anfragen dürfen noch bis zu 10 Sekunden fertig werden, danach werden die Datenbanken geschlossen. Bisher wurde Nexus beim Stoppen nach 10 Sekunden hart beendet.
+- Neue Adresse /api/health für Überwachungswerkzeuge wie Uptime Kuma. Sie braucht keine Anmeldung und meldet, ob die Datenbank beschreibbar ist und genug Platz frei ist.
+- Die Protokolle der Container belegen höchstens 30 MB je Container.
+- Neue Versionen werden erst gemeldet, wenn ihr Image fertig ist.
+
 ## 1.6.0 – 18.12.2026
 
 - Netzwerk: Neuer Netzplan. Er entsteht automatisch aus Geräten, Serverschrank, Proxmox und Diensten. Eigene Verbindungen ziehst du mit der Maus, Positionen bleiben gespeichert, der Plan zeigt den Live-Zustand und lässt sich als SVG oder PNG speichern.

@@ -51,6 +51,13 @@ export function urlFilter() {
 // With `perUser` it runs for every account that may see the module, one after the other, as that person;
 // without it it runs for nobody and can only reach the common data.
 const jobs = new Map();
+const active = new Set();
+let stopped = false;
+/** on shutdown: start no more rounds; resolves when the running ones are done */
+export function stopJobs() {
+  stopped = true;
+  return Promise.allSettled([...active]);
+}
 export function moduleJob(id, fn, { onEnable = true, perUser = false, area = id } = {}) {
   let running = null;
   const round = async () => {
@@ -65,8 +72,12 @@ export function moduleJob(id, fn, { onEnable = true, perUser = false, area = id 
     return undefined;
   };
   const job = () => {
-    if (disabled().includes(id) || waiting()) return undefined;
-    running ||= round().finally(() => { running = null; });
+    if (stopped || disabled().includes(id) || waiting()) return undefined;
+    if (!running) {
+      const r = round().finally(() => { running = null; active.delete(r); });
+      running = r;
+      active.add(r);
+    }
     return running;
   };
   if (onEnable) jobs.set(id, [...(jobs.get(id) || []), job]);

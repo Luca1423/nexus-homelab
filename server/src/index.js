@@ -21,17 +21,18 @@ import { wishlistRouter, startWishlist } from './routes/wishlist.js';
 import { lettersRouter, startLetters } from './routes/letters.js';
 import { todayRouter } from './routes/today.js';
 import { drawingsRouter } from './routes/drawings.js';
-import { startMedia } from './media.js';
+import { closeImdb, startMedia } from './media.js';
 import { startJellyfin } from './jellyfin.js';
 import { startGames } from './games.js';
 import { startMonitors } from './monitor.js';
 import { startWan } from './wan.js';
 import { startUnifi } from './unifi.js';
-import { DATA_DIR, runAs } from './db.js';
-import { guard } from './access.js';
+import { DATA_DIR, closeDatabases, runAs } from './db.js';
+import { closeAllLive, guard } from './access.js';
 import { usersRouter } from './routes/users.js';
 import { attachConsole } from './console.js';
-import { modulesRouter } from './modules.js';
+import { modulesRouter, stopJobs } from './modules.js';
+import { health, markStopping } from './health.js';
 import { updatesRouter, startUpdates } from './updates.js';
 
 // a background job that forgets a .catch() should be logged, not take the whole portal down
@@ -49,6 +50,8 @@ app.use((req, res, next) => {
 
 // login and setup only need small bodies; everything else is parsed after the session check,
 // so nobody without a login can make the server read 25 MB of JSON
+// for Docker's HEALTHCHECK and monitoring tools; no login, no details (health.js)
+app.get('/api/health', health);
 app.use('/api/auth', express.json({ limit: '100kb' }), authRouter);
 // calendar subscription for phones; the secret token in the address replaces the login
 app.use(icsRouter);
@@ -154,3 +157,47 @@ const server = app.listen(port, '0.0.0.0', () => {
   startUpdates();
 });
 attachConsole(server);
+
+// ---------- Stopping ----------
+// `docker stop` sends SIGTERM and kills the process after the grace period (docker-compose.yml: 15 s). Nexus takes no
+// new connections, lets running requests and background rounds finish for up to 10 s, ends the open console and live
+// connections, writes the databases back and exits with 0. Without this, Node as the first process in the container
+// would ignore SIGTERM and be killed in the middle of whatever it was doing.
+const GRACE = 10000;
+let stopping = false;
+async function shutdown(signal) {
+  if (stopping) {
+    console.log(`${signal}: beende sofort`);
+    process.exit(1);
+  }
+  stopping = true;
+  console.log(`${signal}: Nexus fährt herunter …`);
+  setTimeout(() => {
+    console.error('Herunterfahren dauert zu lange, beende');
+    process.exit(1);
+  }, GRACE + 3000).unref();
+  markStopping();
+  const closed = new Promise((resolve) => server.close(resolve));
+  closeAllLive();
+  // connections that keep alive between requests are closed as soon as they are idle
+  const idle = setInterval(() => server.closeIdleConnections(), 200);
+  server.closeIdleConnections();
+  const done = await Promise.race([
+    Promise.all([closed, stopJobs()]).then(() => true),
+    new Promise((resolve) => setTimeout(resolve, GRACE, false)),
+  ]);
+  clearInterval(idle);
+  if (!done) console.error('Nach 10 s liefen noch Anfragen oder Hintergrundprüfungen, sie werden abgebrochen');
+  server.closeAllConnections();
+  try {
+    closeImdb();
+    closeDatabases();
+  } catch (e) {
+    console.error('Datenbanken schließen:', e.message);
+    process.exit(1);
+  }
+  console.log('Nexus beendet');
+  process.exit(0);
+}
+process.on('SIGTERM', () => shutdown('SIGTERM'));
+process.on('SIGINT', () => shutdown('SIGINT'));

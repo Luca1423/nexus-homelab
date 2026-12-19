@@ -38,6 +38,7 @@ export async function startServer({ dataDir = tempDir(), env = {} } = {}) {
   child.stderr.on('data', (d) => output.push(String(d)));
   // no server is left running when the test file ends early
   process.once('exit', () => child.kill('SIGKILL'));
+  const exited = new Promise((resolve) => child.once('exit', (code, signal) => resolve(code ?? signal)));
   const url = `http://127.0.0.1:${port}`;
   const deadline = Date.now() + 20000;
   for (;;) {
@@ -56,13 +57,16 @@ export async function startServer({ dataDir = tempDir(), env = {} } = {}) {
     url,
     dataDir,
     output,
+    child,
+    /** resolves with the exit code (or the signal that killed the server) */
+    exited,
     client: () => client(url),
     async stop({ keepData = false } = {}) {
-      if (child.exitCode === null) {
-        const exited = new Promise((r) => child.once('exit', r));
+      if (child.exitCode === null && child.signalCode === null) {
         child.kill('SIGTERM');
-        await Promise.race([exited, sleep(5000)]);
-        if (child.exitCode === null) child.kill('SIGKILL');
+        await Promise.race([exited, sleep(15000)]);
+        if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+        await exited;
       }
       if (!keepData) fs.rmSync(dataDir, { recursive: true, force: true });
     },
