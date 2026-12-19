@@ -2,6 +2,15 @@
 
 Nexus liest diese Datei für den Hinweis „Update verfügbar“. Neue Versionen kommen nach oben, jede Änderung ist ein Punkt.
 
+## 1.7.1 – 19.12.2026
+
+- Sicherheit: Einige Prüfungen von Eingaben brauchten bei sehr langen, absichtlich so gebauten Werten quadratisch viel Zeit. Ein angemeldetes Konto konnte Nexus damit für Minuten blockieren, zum Beispiel über eine Server-Adresse in den Einstellungen oder einen Rezept-Text. Alle diese Stellen arbeiten jetzt in einem Durchgang.
+- Vorschauen und Wortzählungen von Dokumenten, Tagebuch, Reisen und Rezepten zeigen maskierte HTML-Sonderzeichen jetzt richtig an, statt sie doppelt umzuwandeln. Kaputte Sonderzeichen auf den Seiten des Auswärtigen Amts lassen die Reisetipps nicht mehr scheitern.
+- Planer: Ein doppelt angegebenes Datum in der Anfrage führt nicht mehr zu einem Serverfehler.
+- Briefe: Ein hochgeladenes PDF liegt während der Prüfung in einem eigenen, nur für Nexus lesbaren Ordner.
+- Einträge im Container-Protokoll bleiben immer eine Zeile, auch wenn ein Benutzername Zeilenumbrüche enthält.
+- Die Basis-Images sind jetzt fest per Prüfsumme angegeben, Dependabot hält sie aktuell.
+
 ## 1.7.0 – 19.12.2026
 
 - Nexus kommt jetzt als fertiges Image von GitHub (ghcr.io/majesto1423/nexus-homelab) für x86-64 und ARM64, auch für den Raspberry Pi 4 und 5 mit 64-Bit-System. Installieren und Aktualisieren dauern damit Sekunden statt Minuten.
