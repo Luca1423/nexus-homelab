@@ -5,7 +5,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "start": "node src/index.js"
+    "start": "node src/index.js",
+    "test": "node --test --test-reporter=spec --test-timeout=60000 test/*.test.js"
   },
   "dependencies": {
     "bcryptjs": "^2.4.3",

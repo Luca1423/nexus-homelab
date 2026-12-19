@@ -1,4 +1,12 @@
 # Settings come from .env (see .env.example); every value has a default.
+
+# Docker keeps container logs forever by default; at most 3 × 10 MB per container here
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   homelab:
     build: .
@@ -12,6 +20,7 @@ services:
       - TZ=${TZ:-Europe/Berlin}
       # only the proxy network may tell the portal the client address and https (X-Forwarded-*)
       - TRUST_PROXY=${NEXUS_SUBNET:-172.29.71.0/24}
+    logging: *logging
     networks: [nexus]
 
   # entrance (caddy/Caddyfile)
@@ -29,6 +38,7 @@ services:
       - ./caddy:/etc/caddy:ro
       - ./data/caddy:/data
     depends_on: [homelab]
+    logging: *logging
     networks: [nexus]
 
 networks:

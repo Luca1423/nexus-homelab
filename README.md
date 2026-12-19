@@ -221,6 +221,8 @@ cd server && npm install && DATA_DIR=../data node src/index.js   # API auf :3000
 cd web && npm install && npm run dev                              # Frontend auf :5173 mit Proxy
 ```
 
+Tests (Node 22, kein Internet nötig): `cd server && npm test`. Jede Testdatei startet einen eigenen Server mit leerem Datenordner auf einem freien Port; deine Daten unter `data/` bleiben unberührt.
+
 ## Android-App
 
 Die App in `app/` ist eine Hülle um die Weboberfläche. `app/build.sh` baut sie komplett in Docker nach `app/dist/homelab.apk` und legt beim ersten Mal einen eigenen Signierschlüssel in `app/keystore/` an. Sichere ihn: Updates brauchen denselben Schlüssel. Beim ersten Start fragt die App nach der Adresse deines Portals.

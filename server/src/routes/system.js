@@ -7,6 +7,7 @@ import { spawn } from 'node:child_process';
 import { databaseFiles, db, DATA_DIR, getSetting, setSetting, ALERT_DEFAULTS } from '../db.js';
 import { adminOnly, isAdmin } from '../access.js';
 import { ah, HttpError } from '../util.js';
+import { VERSION } from '../updates.js';
 import { overview, rrd, guestConfig, guestAction, testConnection, guestInterfaces, nodeHardware, diskSmart, nodeNetwork, resolveNode, nodeName } from '../proxmox.js';
 import { backupReport, checkHealth, forgetDisk, healthSummary, ignoreBackup, withDiskHealth } from '../pvehealth.js';
 import { setNodeWindows, nodeMaintenance } from '../pvemaint.js';
@@ -627,5 +628,5 @@ systemRouter.get('/system', (req, res) => {
     const st = fs.statfsSync(DATA_DIR);
     disk = { total: st.blocks * st.bsize, free: st.bavail * st.bsize };
   } catch {}
-  res.json({ disk, version: '1.0.0' });
+  res.json({ disk, version: VERSION });
 });
