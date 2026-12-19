@@ -19,6 +19,10 @@ updates:
       # short-lived odd ones (23, 25 …), so a new major version is a deliberate change with the tests, not a PR.
       - dependency-name: node
         update-types: ["version-update:semver-major"]
+      # the Android build (app/Dockerfile.build) uses the Java version Capacitor and its Gradle plugin are made for (21);
+      # a new major version is changed together with Capacitor, not on its own
+      - dependency-name: eclipse-temurin
+        update-types: ["version-update:semver-major"]
 
   - package-ecosystem: github-actions
     directory: /
